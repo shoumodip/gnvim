@@ -13,6 +13,9 @@ main :: () {
     }
     defer glfw.DestroyWindow(window)
 
+    hand := glfw.CreateStandardCursor(glfw.HAND_CURSOR)
+    defer glfw.DestroyCursor(hand)
+
     defer free_fonts()
     regular     := load_font(DEFAULT_FONT_NAME, .REGULAR)!
     bold        := load_font(DEFAULT_FONT_NAME, .BOLD)!
@@ -163,8 +166,19 @@ main :: () {
                     if it.button == glfw.MOUSE_BUTTON_LEFT   then button = "left"
                     if it.button == glfw.MOUSE_BUTTON_RIGHT  then button = "right"
                     if it.button == glfw.MOUSE_BUTTON_MIDDLE then button = "middle"
-                    if button != "" {
-                        press := it.action == glfw.PRESS
+
+                    press := it.action == glfw.PRESS
+                    if button == "left" {
+                        if press && bool(it.mods & glfw.MOD_CONTROL) {
+                            url := nvim.url_at(&mouse, extents)
+                            if url != "" {
+                                nvim.open_url(url)
+                                mouse.swallow_release = true
+                            }
+                        } else if !press && mouse.swallow_release {
+                            mouse.swallow_release = false
+                        }
+                    } else if button != "" {
                         if press {
                             mouse.grid = nvim.grid_at(s64(mouse.x / extents.x), s64(mouse.y / extents.y))
                         }
@@ -226,6 +240,11 @@ main :: () {
         {
             nvim.mutex.lock()
             defer nvim.mutex.unlock()
+
+            if on_link := nvim.url_at(&mouse, extents) != ""; on_link != mouse.on_link {
+                mouse.on_link = on_link
+                glfw.SetCursor(window, if on_link then hand else null)
+            }
 
             order.reserve(nvim.grids.count)
             order.count = nvim.grids.count

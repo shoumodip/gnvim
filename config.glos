@@ -1,7 +1,7 @@
 DEFAULT_FONT_NAME :: "Iosevka Nerd Font"
 DEFAULT_FONT_SIZE :: 24
 
-FALLBACK_FONTS    :: [?]string {
+FALLBACK_FONTS :: [?]string {
     "Noto Color Emoji"
 }
 

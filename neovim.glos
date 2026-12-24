@@ -15,7 +15,8 @@ Neovim :: struct {
     mode:        s64
 
     msgid: s64
-    arena: arena.Arena
+    arena: arena.Arena // Per-frame
+    urls:  arena.Arena // Persistent
 
     quit:           bool
     layout_changed: bool
@@ -60,6 +61,7 @@ Highlight :: struct {
     bg:            s64
     sp:            s64
     blend:         s64
+    url:           string
 }
 
 Cursor_Style :: struct {
@@ -95,6 +97,7 @@ free :: (this: &Neovim) {
     this.grids.free()
     this.modes.free()
     this.arena.free()
+    this.urls.free()
     mem.zero(this)
 }
 
@@ -265,6 +268,9 @@ handle_message :: (this: &Neovim, allocator := default_allocator) -> error {
 
                             case "blend"
                                 hl.blend = s64(it.value.(u64))
+
+                            case "url"
+                                hl.url = it.value.(string).clone(allocator = &this.urls)?
                             }
                         }
 
@@ -548,6 +554,30 @@ same_run :: (this: &Neovim, grid: &Grid, x: s64) -> bool {
     return sa == sc && fa == fc
 }
 
+open_url :: (this: &Neovim, url: string) -> error {
+    if !url.begins_with("http://") && !url.begins_with("https://") && !url.begins_with("mailto:") {
+        return null
+    }
+
+    w := this.process.stdin
+    mp.encode_array(w, 3)?
+    {
+        mp.encode_s64(w, 2)?
+        mp.encode_string(w, "nvim_exec_lua")?
+
+        mp.encode_array(w, 2)?
+        {
+            mp.encode_string(w, "vim.ui.open(...)")?
+            mp.encode_array(w, 1)?
+            {
+                mp.encode_string(w, url)?
+            }
+        }
+    }
+    return w.flush()
+}
+
+
 Mouse :: struct {
     x, y:     f32
     button:   string
@@ -555,6 +585,9 @@ Mouse :: struct {
     row, col: s64
     scroll_x: f32
     scroll_y: f32
+
+    on_link:         bool
+    swallow_release: bool
 }
 
 grid_at :: (this: &Neovim, x: s64, y: s64) -> s64 {
@@ -566,6 +599,25 @@ grid_at :: (this: &Neovim, x: s64, y: s64) -> s64 {
         }
     }
     return best
+}
+
+url_at :: (this: &Neovim, mouse: &Mouse, cell: math.Vector2) -> string {
+    if this.grids.count == 0 {
+        return ""
+    }
+
+    i        := this.grid_at(s64(mouse.x / cell.x), s64(mouse.y / cell.y))
+    grid     := &this.grids[i]
+    row, col := this.mouse_cell(mouse, i, cell)
+    if grid.w == 0 || grid.h == 0 {
+        return ""
+    }
+
+    id := grid.cells[row * grid.w + col].hl
+    if id <= 0 || id >= this.highlights.count {
+        return ""
+    }
+    return this.highlights[id].url
 }
 
 mouse_cell :: (this: &Neovim, mouse: &Mouse, i: s64, cell: math.Vector2) -> s64, s64 {
