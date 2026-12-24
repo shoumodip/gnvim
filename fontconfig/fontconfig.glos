@@ -1,0 +1,67 @@
+Bool  :: int
+Char8 :: uchar
+
+Pattern :: struct {}
+Config  :: struct {}
+
+MatchKind :: enum uint {
+    Pattern   = 0
+    Font      = 1
+    Scan      = 2
+    KindEnd   = 3
+    KindBegin = 0
+}
+
+Result :: enum uint {
+    Match        = 0
+    NoMatch      = 1
+    TypeMismatch = 2
+    NoId         = 3
+    OutOfMemory  = 4
+}
+
+WEIGHT_REGULAR :: 80
+WEIGHT_BOLD    :: 200
+
+SLANT_ROMAN  :: 0
+SLANT_ITALIC :: 100
+
+extern {
+    #link "FcInit"
+    Init :: () -> Bool
+
+    #link "FcFini"
+    Fini :: ()
+
+    #link "FcPatternCreate"
+    PatternCreate :: () -> &Pattern
+
+    #link "FcPatternDestroy"
+    Destroy :: (this: &Pattern)
+
+    #link "FcPatternAddString"
+    AddString :: (this: &Pattern, object: &char, s: &Char8) -> Bool
+
+    #link "FcPatternAddInteger"
+    AddInteger :: (this: &Pattern, object: &char, i: int) -> Bool
+
+    #link "FcDefaultSubstitute"
+    Substitute :: (this: &Pattern)
+
+    #link "FcPatternGetString"
+    GetString :: (this: &Pattern, object: &char, n: int, s: &&Char8) -> Result
+
+    #link "FcConfigSubstitute"
+    Substitute :: (this: &Config, p: &Pattern, kind: MatchKind) -> Bool
+
+    #link "FcFontMatch"
+    FontMatch :: (config: &Config, p: &Pattern, result: &Result) -> &Pattern
+}
+
+// Not official fontconfig
+Error :: enum error {
+    Could_Not_Find "Could not find font"
+}
+
+#import  "C"
+#library "fontconfig"

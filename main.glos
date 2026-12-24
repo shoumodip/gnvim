@@ -1,0 +1,651 @@
+main :: () {
+    if !bool(fc.Init()) {
+        eprintln("Error: Could not initialize FontConfig")
+        os.exit(1)
+    }
+    defer fc.Fini()
+
+    width  := s32(800)
+    height := s32(600)
+    window := glfw.open_window(width, height, "GNvim", use_immediate_events = true, immediate_events_close_window_manually = true)
+    if window == null {
+        os.exit(1)
+    }
+    defer glfw.DestroyWindow(window)
+
+    defer free_fonts()
+    regular     := load_font(DEFAULT_FONT_NAME, .REGULAR)!
+    bold        := load_font(DEFAULT_FONT_NAME, .BOLD)!
+    italic      := load_font(DEFAULT_FONT_NAME, .ITALIC)!
+    bold_italic := load_font(DEFAULT_FONT_NAME, .BOLD_ITALIC)!
+    for _, it := range FALLBACK_FONTS {
+        it := load_font(it, .REGULAR)!
+        regular.add_fallback(it)
+        bold.add_fallback(it)
+        italic.add_fallback(it)
+        bold_italic.add_fallback(it)
+    }
+
+    fonts := [?]&glr.Font {
+        Font_Style.REGULAR     = regular,
+        Font_Style.BOLD        = bold,
+        Font_Style.ITALIC      = italic,
+        Font_Style.BOLD_ITALIC = bold_italic,
+    }
+
+    font_size := f32(DEFAULT_FONT_SIZE)
+    extents   := glr.prepare_text(regular, font_size, "A")
+
+    nvim := new_nvim(...os.args[1..], smooth_scrolling = SMOOTH_SCROLLING)!
+    defer nvim.free()
+    nvim.send_ui_attach(s64((f32(width) / extents.x).floor()), s64((f32(height) / extents.y).floor()))!
+
+    thread := os.new_thread((arg: rawptr) {
+        nvim := &Neovim(arg)
+        arena: arena.Arena
+        defer arena.free()
+        for !nvim.process.stdout.eof() {
+            if err := nvim.handle_message(&arena); err != null && !nvim.process.stdout.eof() {
+                err!
+            }
+        }
+        nvim.quit = true
+        glfw.PostEmptyEvent()
+    }, rawptr(&nvim))!
+
+    defer {
+        if !nvim.quit {
+            nvim.send_command("qa!")!
+            thread.join()!
+        }
+    }
+
+    order: [..]s64
+    defer order.free()
+
+    sb: strings.Builder
+    defer sb.free()
+
+    mouse: Mouse
+
+    last := glfw.GetTime()
+    for !glfw.WindowShouldClose(window) {
+        now := glfw.GetTime()
+        dt  := f32(min(now - last, 1.0 / 30))
+        last = now
+        animating := false
+
+        if nvim.quit {
+            break
+        }
+
+        for _, it := range glfw.immediate_events {
+            if it == {
+            case glfw.Event_Window_Size
+                width  = it.width
+                height = it.height
+                nvim.send_ui_try_resize(s64((f32(width) / extents.x).floor()), s64((f32(height) / extents.y).floor()))!
+
+            case glfw.Event_Key
+                if it.action == glfw.PRESS || it.action == glfw.REPEAT {
+                    if bool(it.mods & glfw.MOD_CONTROL) && bool(it.mods & glfw.MOD_SHIFT) && it.key == glfw.KEY_EQUAL {
+                        font_size += 2
+                        extents    = glr.prepare_text(regular, font_size, "A")
+                        nvim.send_ui_try_resize(s64((f32(width) / extents.x).floor()), s64((f32(height) / extents.y).floor()))!
+                    } else if bool(it.mods & glfw.MOD_CONTROL) && it.key == glfw.KEY_MINUS {
+                        font_size -= 2
+                        extents    = glr.prepare_text(regular, font_size, "A")
+                        nvim.send_ui_try_resize(s64((f32(width) / extents.x).floor()), s64((f32(height) / extents.y).floor()))!
+                    } else if bool(it.mods & glfw.MOD_CONTROL) && it.key == glfw.KEY_EQUAL {
+                        font_size = DEFAULT_FONT_SIZE
+                        extents   = glr.prepare_text(regular, font_size, "A")
+                        nvim.send_ui_try_resize(s64((f32(width) / extents.x).floor()), s64((f32(height) / extents.y).floor()))!
+                    } else {
+                        chord := bool(it.mods & (glfw.MOD_CONTROL | glfw.MOD_ALT))
+                        name  := special_key_name(it.key)
+
+                        ch: [1]u8
+                        if name.count == 0 && chord && it.key > 32 && it.key < 127 {
+                            ch[0] = u8(it.key)
+                            if it.key >= glfw.KEY_A && it.key <= glfw.KEY_Z {
+                                ch[0] += 32
+                            }
+                            name = string(ch[..1])
+                        }
+
+                        if name != "" {
+                            nvim.send_key(it.mods, name)!
+                        }
+                    }
+                }
+
+            case glfw.Event_Char
+                buffer: [4]u8
+                n, _ := unicode.encode(it.codepoint, buffer)
+                text := string(buffer[..n])
+                if text == "<" {
+                    text = "<lt>"
+                }
+                nvim.send_input(text)!
+
+            case glfw.Event_Cursor_Pos
+                nvim.mutex.lock()
+                defer nvim.mutex.unlock()
+
+                if nvim.grids.count != 0 {
+                    if mouse.grid >= nvim.grids.count {
+                        mouse.grid = 0
+                    }
+
+                    mouse.x = f32(it.xpos)
+                    mouse.y = f32(it.ypos)
+
+                    if mouse.button != "" {
+                        row, col := nvim.mouse_cell(&mouse, mouse.grid, extents)
+                        if row != mouse.row || col != mouse.col {
+                            mouse.row = row
+                            mouse.col = col
+                            nvim.send_mouse(mouse.button, "drag", "", mouse.grid, row, col)!
+                        }
+                    }
+                }
+
+            case glfw.Event_Mouse_Button
+                nvim.mutex.lock()
+                defer nvim.mutex.unlock()
+
+                if nvim.grids.count != 0 {
+                    if mouse.grid >= nvim.grids.count {
+                        mouse.grid = 0
+                    }
+
+                    button := ""
+                    if it.button == glfw.MOUSE_BUTTON_LEFT   { button = "left" }
+                    if it.button == glfw.MOUSE_BUTTON_RIGHT  { button = "right" }
+                    if it.button == glfw.MOUSE_BUTTON_MIDDLE { button = "middle" }
+                    if button != "" {
+                        press := it.action == glfw.PRESS
+                        if press {
+                            mouse.grid = nvim.grid_at(s64(mouse.x / extents.x), s64(mouse.y / extents.y))
+                        }
+
+                        row, col := nvim.mouse_cell(&mouse, mouse.grid, extents)
+                        mouse.row    = row
+                        mouse.col    = col
+                        mouse.button = if press then button else ""
+
+                        action := if press then "press" else "release"
+                        buf: [4]u8
+                        nvim.send_mouse(button, action, mouse_mods(it.mods, buf[..]), mouse.grid, row, col)!
+                    }
+                }
+
+            case glfw.Event_Scroll
+                nvim.mutex.lock()
+                defer nvim.mutex.unlock()
+
+                if nvim.grids.count != 0 {
+                    if mouse.grid >= nvim.grids.count {
+                        mouse.grid = 0
+                    }
+
+                    i        := nvim.grid_at(s64(mouse.x / extents.x), s64(mouse.y / extents.y))
+                    row, col := nvim.mouse_cell(&mouse, i, extents)
+
+                    mouse.scroll_x += f32(it.xoffset)
+                    mouse.scroll_y += f32(it.yoffset)
+
+                    for mouse.scroll_y >= 1 {
+                        nvim.send_mouse("wheel", "up", "", i, row, col)!
+                        mouse.scroll_y -= 1
+                    }
+
+                    for mouse.scroll_y <= -1 {
+                        nvim.send_mouse("wheel", "down", "", i, row, col)!
+                        mouse.scroll_y += 1
+                    }
+
+                    for mouse.scroll_x >= 1 {
+                        nvim.send_mouse("wheel", "left", "", i, row, col)!
+                        mouse.scroll_x -= 1
+                    }
+
+                    for mouse.scroll_x <= -1 {
+                        nvim.send_mouse("wheel", "right", "", i, row, col)!
+                        mouse.scroll_x += 1
+                    }
+                }
+
+            case glfw.Event_Window_Close
+                nvim.send_command("confirm qa")!
+
+            case
+            }
+        }
+
+        {
+            nvim.mutex.lock()
+            defer nvim.mutex.unlock()
+
+            order.reserve(nvim.grids.count)
+            order.count = nvim.grids.count
+            for i := range nvim.grids.count {
+                j := i
+                for j > 0 && nvim.is_above(order[j - 1], i) {
+                    order[j] = order[j - 1]
+                    j -= 1
+                }
+                order[j] = i
+            }
+
+            glr.begin(width, height)
+            gl.Disable(gl.SCISSOR_TEST)
+            glr.clear_background(rgba_to_vector4(nvim.default_bg))
+            gl.Enable(gl.SCISSOR_TEST)
+
+            for _, i := range order {
+                grid := &nvim.grids[i]
+                if !grid.visible {
+                    continue
+                }
+
+                grid.anim *= (-20 * dt).exp()
+                if grid.anim > -0.02 && grid.anim < 0.02 {
+                    grid.anim = 0
+                }
+
+                if !grid.ready {
+                    n     := grid.w * grid.h
+                    delta := grid.scroll_delta
+                    grid.scroll_delta = 0
+
+                    if !nvim.smooth_scrolling || grid.bg.count != n {
+                        delta     = 0
+                        grid.anim = 0
+                    }
+
+                    if delta != 0 {
+                        text := grid.old_text
+                        grid.old_text = grid.text
+                        grid.text = text
+
+                        colors := grid.old_bg
+                        grid.old_bg = grid.bg
+                        grid.bg = colors
+
+                        rows := f32(grid.h - grid.top - grid.bottom)
+                        grid.anim  = max(-rows, min(rows, grid.anim + f32(delta)))
+                        grid.shift = grid.anim
+                    }
+
+                    grid.text.clear()
+                    grid.bg.reserve(n)
+                    grid.bg.count = n
+                    for y := range grid.h {
+                        start        := 0
+                        run_style    := Font_Style.REGULAR
+                        run_fg       := nvim.default_fg
+                        prev_wide    := false
+                        prev_complex := false
+                        join         := false
+
+                        for x := range grid.w {
+                            cell          := &grid.cells[y * grid.w + x]
+                            style, fg, bg := nvim.cell_style(cell.hl)
+
+                            color := rgba_to_vector4(bg)
+                            alpha := nvim.bg_alpha(cell.hl)
+                            grid.bg[y * grid.w + x] = {color.r * alpha, color.g * alpha, color.b * alpha, alpha}
+
+                            if cell.count == 0 {
+                                continue
+                            }
+
+                            wide    := is_wide(grid, x, y)
+                            complex := is_complex(cell)
+                            covered := nvim.is_covered(i, x + grid.x, y + grid.y)
+
+                            if covered || (!join && (wide || prev_wide || complex != prev_complex || style != run_style || fg != run_fg)) {
+                                flush_run(&grid.text, fonts[run_style], font_size, &sb, rgba_to_vector4(run_fg), start, x, extents.x)
+                            }
+
+                            if !covered {
+                                if sb[..].count == 0 {
+                                    start     = x
+                                    run_style = style
+                                    run_fg    = fg
+                                }
+                                sb.push(...cell.bytes[..cell.count])
+                            }
+
+                            prev_wide    = wide
+                            prev_complex = complex
+                            join         = !covered && ends_with_zwj(cell)
+                        }
+
+                        flush_run(&grid.text, fonts[run_style], font_size, &sb, rgba_to_vector4(run_fg), start, grid.w, extents.x)
+                        grid.text.push(regular, font_size, "\n", 1)
+                    }
+                    grid.ready = true
+                }
+
+                top := f32(grid.top)
+                end := f32(grid.h - grid.bottom)
+                a   := grid.anim
+
+                limit := f32(nvim.grids[0].h - grid.y)
+                draw_layer(grid, &grid.text, grid.bg[..], 0, 0, min(top, limit), extents, width, height)
+                draw_layer(grid, &grid.text, grid.bg[..], 0, end, min(f32(grid.h), limit), extents, width, height)
+                draw_layer(grid, &grid.text, grid.bg[..], a, max(top, top + a), min(min(end, end + a), limit), extents, width, height)
+
+                if a != 0 {
+                    from := if a > 0 then top else max(top, end + a)
+                    to   := if a > 0 then min(end, top + a) else end
+                    draw_layer(grid, &grid.old_text, grid.old_bg[..], a - grid.shift, from, min(to, limit), extents, width, height)
+                    animating = true
+                }
+            }
+
+            gl.Disable(gl.SCISSOR_TEST)
+            if nvim.cursor_grid < nvim.grids.count {
+                grid := &nvim.grids[nvim.cursor_grid]
+                if grid.visible && grid.cx < grid.w && grid.cy < grid.h {
+                    cell               := &grid.cells[grid.cy * grid.w + grid.cx]
+                    font_style, fg, bg := nvim.cell_style(cell.hl)
+
+                    wide    := is_wide(grid, grid.cx, grid.cy)
+                    cells   := if wide then 2 else 1
+                    complex := is_complex(cell) && !wide
+
+                    first := grid.cx
+                    last  := grid.cx + cells
+                    if complex {
+                        for first > 0 && nvim.same_run(grid, first - 1) { first -= 1 }
+                        for last < grid.w && nvim.same_run(grid, last) { last += 1 }
+                    }
+
+                    run_x := f32(grid.x + first) * extents.x
+                    x := run_x
+                    y := f32(grid.y + grid.cy) * extents.y
+                    w := f32(cells) * extents.x
+                    h := extents.y
+
+                    if complex {
+                        for i := range first..grid.cx {
+                            c := &grid.cells[grid.cy * grid.w + i]
+                            sb.push(...c.bytes[..c.count])
+                        }
+                        before := if sb[..].count > 0 then glr.prepare_text(fonts[font_style], font_size, string(sb[..])).x else 0
+
+                        sb.push(...cell.bytes[..cell.count])
+                        through := glr.prepare_text(fonts[font_style], font_size, string(sb[..])).x
+
+                        for i := range grid.cx + 1..last {
+                            c := &grid.cells[grid.cy * grid.w + i]
+                            sb.push(...c.bytes[..c.count])
+                        }
+                        full := glr.prepare_text(fonts[font_style], font_size, string(sb[..])).x
+                        sb.clear()
+
+                        max_w := f32(last - first) * extents.x
+                        scale := if full > max_w then max_w / full else 1
+
+                        x += before * scale
+                        w = max((through - before) * scale, 2)
+                    }
+
+                    if grid.cy >= grid.top && grid.cy < grid.h - grid.bottom {
+                        lo := f32(grid.y + grid.top) * extents.y
+                        hi := f32(grid.y + grid.h - grid.bottom - 1) * extents.y
+                        y = max(lo, min(hi, y + grid.anim * extents.y))
+                    }
+                    text_y := y
+
+                    cursor_style: Cursor_Style
+                    if nvim.mode < nvim.modes.count {
+                        cursor_style = nvim.modes[nvim.mode]
+                    }
+
+                    if cursor_style.vertical {
+                        w *= cursor_style.percentage
+                    } else if cursor_style.horizontal {
+                        h *= cursor_style.percentage
+                        y += extents.y - h
+                    }
+
+                    glr.use_color_shader()
+                    draw_rect(x, y, w, h, rgba_to_vector4(fg))
+
+                    if !cursor_style.vertical && !cursor_style.horizontal {
+                        for i := range first..last {
+                            c := &grid.cells[grid.cy * grid.w + i]
+                            sb.push(...c.bytes[..c.count])
+                        }
+                        nvim.cursor_text.clear()
+                        flush_run(&nvim.cursor_text, fonts[font_style], font_size, &sb, rgba_to_vector4(bg), 0, last - first, extents.x)
+
+                        glr.flush()
+                        gl.Enable(gl.SCISSOR_TEST)
+                        gl.Scissor(s32(x), s32(f32(height) - y - h), s32(w), s32(h))
+                        nvim.cursor_text.draw({run_x, text_y})
+                        glr.flush()
+                        gl.Disable(gl.SCISSOR_TEST)
+                    }
+                }
+            }
+
+            glr.end()
+        }
+
+        glfw.SwapBuffers(window)
+        if animating {
+            glfw.PollEvents()
+        } else {
+            glfw.WaitEvents()
+        }
+    }
+}
+
+to_f32 :: inline (v: mp.Node) -> f32 {
+    if v == f64 then return f32(v)
+    if v == u64 then return f32(v)
+    return f32(v.(s64))
+}
+
+append :: inline (buf: []u8, n: s64, s: string) -> s64 {
+    mem.copy(&buf[n], s.data, s.count)
+    return n + s.count
+}
+
+rgba_to_vector4 :: inline (c: s64) -> math.Vector4 {
+    return {f32((c >> 16) & 0xFF) / 0xFF, f32((c >> 8) & 0xFF) / 0xFF, f32(c & 0xFF) / 0xFF, 1}
+}
+
+draw_rect :: inline (x: f32, y: f32, w: f32, h: f32, color: math.Vector4) {
+    glr.draw_quad({x, y}, {x + w, y}, {x + w, y + h}, {x, y + h}, color)
+}
+
+draw_layer :: (grid: &Grid, text: &glr.Text, bg: []math.Vector4, offset: f32, from: f32, to: f32, cell: math.Vector2, width: s32, height: s32) {
+    if from >= to {
+        return
+    }
+
+    gl.Scissor(
+        s32(f32(grid.x) * cell.x), s32(f32(height) - (f32(grid.y) + to) * cell.y),
+        s32(f32(grid.w) * cell.x), s32((to - from) * cell.y)
+    )
+
+    glr.use_color_shader()
+    for y := range grid.h {
+        for x := range grid.w {
+            draw_rect(f32(grid.x + x) * cell.x, (f32(grid.y + y) + offset) * cell.y, cell.x, cell.y, bg[y * grid.w + x])
+        }
+    }
+    text.draw({f32(grid.x) * cell.x, (f32(grid.y) + offset) * cell.y})
+
+    glr.flush()
+}
+
+Font_Style :: enum {
+    REGULAR
+    BOLD
+    ITALIC
+    BOLD_ITALIC
+}
+
+load_font :: (name: string, style: Font_Style) -> &glr.Font, error {
+    name := name.to_temp_cstring()?
+    defer temporary_allocator.rewind(rawptr(name))
+
+    pattern := fc.PatternCreate()
+    if pattern == null {
+        fc.Error.Could_Not_Find?
+    }
+    defer pattern.Destroy()
+
+    pattern.AddString("family", (&fc.Char8)(name))
+    pattern.AddInteger("slant", SLANTS[style])
+    pattern.AddInteger("weight", WEIGHTS[style])
+
+    config: &fc.Config
+    config.Substitute(pattern, .Pattern)
+    pattern.Substitute()
+
+    result := fc.Result.Match
+    match  := fc.FontMatch(null, pattern, &result)
+    if match == null {
+        fc.Error.Could_Not_Find?
+    }
+    defer match.Destroy()
+
+    file: &fc.Char8
+    if match.GetString("file", 0, &file) == .Match && file != null {
+        font := glr.load_font_from_file(string(file))?
+        fonts.push(font)
+        return font, null
+    }
+
+    return null, fc.Error.Could_Not_Find
+
+    SLANTS :: [?]s32 {
+        Font_Style.REGULAR     = fc.SLANT_ROMAN,
+        Font_Style.BOLD        = fc.SLANT_ROMAN,
+        Font_Style.ITALIC      = fc.SLANT_ITALIC,
+        Font_Style.BOLD_ITALIC = fc.SLANT_ITALIC,
+    }
+
+    WEIGHTS :: [?]s32 {
+        Font_Style.REGULAR     = fc.WEIGHT_REGULAR,
+        Font_Style.BOLD        = fc.WEIGHT_BOLD,
+        Font_Style.ITALIC      = fc.WEIGHT_REGULAR,
+        Font_Style.BOLD_ITALIC = fc.WEIGHT_BOLD,
+    }
+}
+
+free_fonts :: () {
+    for _, it := range fonts {
+        it.free()
+    }
+    fonts.free()
+}
+
+fonts: [..]&glr.Font
+
+ends_with_zwj :: inline (cell: &Cell) -> bool {
+    n := cell.count
+    return n >= 3 && cell.bytes[n - 3] == 0xE2 && cell.bytes[n - 2] == 0x80 && cell.bytes[n - 1] == 0x8D
+}
+
+is_complex :: inline (cell: &Cell) -> bool {
+    return cell.count > 0 && cell.bytes[0] >= 0x80
+}
+
+is_wide :: inline (grid: &Grid, x: s64, y: s64) -> bool {
+    return x + 1 < grid.w && grid.cells[y * grid.w + x + 1].count == 0
+}
+
+flush_run :: (text: &glr.Text, font: &glr.Font, size: f32, sb: &strings.Builder, color: math.Vector4, col: s64, end: s64, cell_w: f32) {
+    if sb[..].count == 0 {
+        return
+    }
+
+    x     := f32(col) * cell_w
+    max_w := f32(end - col) * cell_w
+    text.cursor.x = x
+    start := text.glyphs.count
+    text.push(font, size, string(sb[..]), color)
+    sb.clear()
+
+    width := text.cursor.x - x
+    if width > max_w {
+        scale  := max_w / width
+        glyphs := text.glyphs[start..]
+        for _, g := range &glyphs {
+            if !g.is_color {
+                g.x0 = x + (g.x0 - x) * scale
+                g.x1 = x + (g.x1 - x) * scale
+            }
+        }
+    }
+
+    glyphs := text.glyphs[start..]
+    for _, g := range &glyphs {
+        w := g.x1 - g.x0
+        if g.is_color && w > max_w {
+            mid  := (g.y0 + g.y1) / 2
+            half := (g.y1 - g.y0) * (max_w / w) / 2
+            g.x0 = x
+            g.x1 = x + max_w
+            g.y0 = mid - half
+            g.y1 = mid + half
+        }
+    }
+}
+
+special_key_name :: (key: s32) -> string {
+    if key == {
+    case glfw.KEY_ESCAPE;    return "Esc"
+    case glfw.KEY_ENTER;     return "CR"
+    case glfw.KEY_KP_ENTER;  return "CR"
+    case glfw.KEY_TAB;       return "Tab"
+    case glfw.KEY_BACKSPACE; return "BS"
+    case glfw.KEY_DELETE;    return "Del"
+    case glfw.KEY_INSERT;    return "Insert"
+    case glfw.KEY_UP;        return "Up"
+    case glfw.KEY_DOWN;      return "Down"
+    case glfw.KEY_LEFT;      return "Left"
+    case glfw.KEY_RIGHT;     return "Right"
+    case glfw.KEY_HOME;      return "Home"
+    case glfw.KEY_END;       return "End"
+    case glfw.KEY_PAGE_UP;   return "PageUp"
+    case glfw.KEY_PAGE_DOWN; return "PageDown"
+    case glfw.KEY_F1;        return "F1"
+    case glfw.KEY_F2;        return "F2"
+    case glfw.KEY_F3;        return "F3"
+    case glfw.KEY_F4;        return "F4"
+    case glfw.KEY_F5;        return "F5"
+    case glfw.KEY_F6;        return "F6"
+    case glfw.KEY_F7;        return "F7"
+    case glfw.KEY_F8;        return "F8"
+    case glfw.KEY_F9;        return "F9"
+    case glfw.KEY_F10;       return "F10"
+    case glfw.KEY_F11;       return "F11"
+    case glfw.KEY_F12;       return "F12"
+    }
+
+    return ""
+}
+
+os      :: #import "os"
+mp      :: #import "msgpack"
+mem     :: #import "memory"
+math    :: #import "math"
+arena   :: #import "arena"
+unicode :: #import "unicode"
+strings :: #import "strings"
+
+gl   :: #import "opengl"
+glr  :: #import "opengl/renderer"
+glfw :: #import "glfw"
+
+fc :: #import "fontconfig"

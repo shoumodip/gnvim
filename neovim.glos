@@ -1,0 +1,595 @@
+Neovim :: struct {
+    process: os.Process
+    mutex:   os.Mutex
+
+    grids:      [..]Grid
+    highlights: [..]Highlight
+
+    default_fg: s64
+    default_bg: s64
+
+    cursor_grid: s64
+    cursor_text: glr.Text
+    modes:       [..]Cursor_Style
+    mode:        s64
+
+    msgid: s64
+    arena: arena.Arena
+
+    quit:           bool
+    layout_changed: bool
+
+    smooth_scrolling: bool
+}
+
+Grid :: struct {
+    cells:    [..]Cell
+    x, y, z:  s64
+    w, h:     s64
+    cx, cy:   s64
+    visible:  bool
+    no_mouse: bool
+
+    text:  glr.Text
+    ready: bool
+
+    // Smooth
+    old_text:       glr.Text
+    bg, old_bg:     [..]math.Vector4
+    top, bottom:    s64
+    scroll_pending: s64
+    scroll_delta:   s64
+    shift:          f32
+    anim:           f32
+    dirty:          bool
+}
+
+Cell :: struct {
+    bytes: [32]u8
+    count: s64
+    hl:    s64
+}
+
+Highlight :: struct {
+    bold:          bool
+    italic:        bool
+    reverse:       bool
+    underline:     bool
+    strikethrough: bool
+    fg:            s64
+    bg:            s64
+    blend:         s64
+}
+
+Cursor_Style :: struct {
+    vertical:   bool
+    horizontal: bool
+    percentage: f32
+}
+
+new_nvim :: inline (args: ...string, smooth_scrolling := true) -> Neovim, error {
+    cmd: os.Cmd
+    defer cmd.free()
+    cmd.push("nvim", "--embed")
+    cmd.push(...args)
+
+    nvim: Neovim
+    nvim.process          = cmd.start(capture_stdin = .BINARY, capture_stdout = .BINARY)?
+    nvim.smooth_scrolling = smooth_scrolling
+    return nvim, null
+}
+
+free :: (this: &Neovim) {
+    this.process.wait()
+    this.highlights.free()
+    for _, it := range &this.grids {
+        it.bg.free()
+        it.old_bg.free()
+        it.text.free()
+        it.cells.free()
+    }
+    this.grids.free()
+    this.modes.free()
+    this.arena.free()
+    mem.zero(this)
+}
+
+send_ui_attach :: (this: &Neovim, width: s64, height: s64) -> error {
+    w     := this.process.stdin
+    msgid := this.msgid; this.msgid += 1
+    mp.encode_array(w, 4)?
+    {
+        mp.encode_s64(w, 0)?
+        mp.encode_s64(w, msgid)?
+        mp.encode_string(w, "nvim_ui_attach")?
+
+        mp.encode_array(w, 3)?
+        {
+            mp.encode_s64(w, width)?
+            mp.encode_s64(w, height)?
+
+            mp.encode_map(w, 2)?
+            {
+                mp.encode_string(w, "rgb")?
+                mp.encode_bool(w, true)?
+                mp.encode_string(w, "ext_multigrid")?
+                mp.encode_bool(w, true)?
+            }
+        }
+    }
+    return w.flush()
+}
+
+send_ui_try_resize :: (this: &Neovim, width: s64, height: s64) -> error {
+    w := this.process.stdin
+    mp.encode_array(w, 3)?
+    {
+        mp.encode_s64(w, 2)?
+        mp.encode_string(w, "nvim_ui_try_resize")?
+
+        mp.encode_array(w, 2)?
+        {
+            mp.encode_s64(w, max(width, 1))?
+            mp.encode_s64(w, max(height, 1))?
+        }
+    }
+    return w.flush()
+}
+
+send_key :: (this: &Neovim, mods: s32, name: string) -> error {
+    buffer: [32]u8
+
+    n := append(buffer, 0, "<")
+    if bool(mods & glfw.MOD_CONTROL) {
+        n = append(buffer, n, "C-")
+    }
+
+    if bool(mods & glfw.MOD_ALT) {
+        n = append(buffer, n, "M-")
+    }
+
+    if bool(mods & glfw.MOD_SHIFT) {
+        n = append(buffer, n, "S-")
+    }
+
+    n = append(buffer, n, name)
+    n = append(buffer, n, ">")
+    return this.send_input(string(buffer[..n]))
+}
+
+send_input :: (this: &Neovim, keys: string) -> error {
+    w := this.process.stdin
+    mp.encode_array(w, 3)?
+    {
+        mp.encode_s64(w, 2)?
+        mp.encode_string(w, "nvim_input")?
+
+        mp.encode_array(w, 1)?
+        {
+            mp.encode_string(w, keys)?
+        }
+    }
+    return w.flush()
+}
+
+send_command :: (this: &Neovim, cmd: string) -> error {
+    w     := this.process.stdin
+    msgid := this.msgid; this.msgid += 1
+    mp.encode_array(w, 4)?
+    {
+        mp.encode_s64(w, 0)?
+        mp.encode_s64(w, msgid)?
+        mp.encode_string(w, "nvim_command")?
+
+        mp.encode_array(w, 1)?
+        {
+            mp.encode_string(w, cmd)?
+        }
+    }
+    return w.flush()
+}
+
+handle_message :: (this: &Neovim, allocator := default_allocator) -> error {
+    checkpoint := allocator.alloc(0)!
+    defer allocator.rewind(checkpoint)
+
+    root := mp.decode(this.process.stdout, allocator)?
+    if root != mp.Array {
+        return null
+    }
+
+    root := root.(mp.Array)
+    if root.count < 3 {
+        return null
+    }
+
+    if root[0].(u64) == {
+    case 1
+        if err := root[2]; err != null {
+            eprintln("Error: Nvim: \{err}")
+        }
+
+    case 2
+        if root[1].(string) == "redraw" {
+            this.mutex.lock()
+            defer this.mutex.unlock()
+
+            events := root[2].(mp.Array)
+            for _, it := range events {
+                it   := it.(mp.Array)
+                name := it[0].(string)
+                for _, it := range it[1..] {
+                    it := it.(mp.Array)
+                    if name == {
+                    case "hl_attr_define"
+                        id    := s64(it[0].(u64))
+                        props := it[1].(mp.Map)
+
+                        this.highlights.reserve(id + 1)
+                        this.highlights.count = max(this.highlights.count, id + 1)
+
+                        hl := &this.highlights[id]
+                        mem.zero(hl)
+                        hl.fg = -1
+                        hl.bg = -1
+                        for _, it := range props {
+                            if it.key.(string) == {
+                            case "bold"
+                                hl.bold = it.value.(bool)
+
+                            case "italic"
+                                hl.italic = it.value.(bool)
+
+                            case "reverse"
+                                hl.reverse = it.value.(bool)
+
+                            case "underline"
+                                hl.underline = it.value.(bool)
+
+                            case "strikethrough"
+                                hl.strikethrough = it.value.(bool)
+
+                            case "foreground"
+                                hl.fg = s64(it.value.(u64))
+
+                            case "background"
+                                hl.bg = s64(it.value.(u64))
+
+                            case "blend"
+                                hl.blend = s64(it.value.(u64))
+                            }
+                        }
+
+                    case "default_colors_set"
+                        this.default_fg = s64(it[0].(u64))
+                        this.default_bg = s64(it[1].(u64))
+
+                    case "grid_resize"
+                        grid   := s64(it[0].(u64)) - 1
+                        width  := s64(it[1].(u64))
+                        height := s64(it[2].(u64))
+                        this.grids.reserve(grid + 1)
+                        this.grids.count = max(this.grids.count, grid + 1)
+
+                        grid   := &this.grids[grid]
+                        old_w  := grid.w
+                        keep_w := min(width, old_w)
+                        keep_h := min(height, grid.h)
+
+                        blank: Cell
+                        blank.bytes[0] = ' '
+                        blank.count    = 1
+
+                        grid.cells.reserve(width * height)
+                        grid.cells.count = max(grid.cells.count, width * height)
+                        if width > old_w {
+                            for i := range keep_h {
+                                y := keep_h - 1 - i
+                                for j := range keep_w {
+                                    x := keep_w - 1 - j
+                                    grid.cells[y * width + x] = grid.cells[y * old_w + x]
+                                }
+                                for x := range keep_w..width {
+                                    grid.cells[y * width + x] = blank
+                                }
+                            }
+                        } else if width < old_w {
+                            for y := range keep_h {
+                                for x := range width {
+                                    grid.cells[y * width + x] = grid.cells[y * old_w + x]
+                                }
+                            }
+                        }
+
+                        for i := range keep_h * width..width * height {
+                            grid.cells[i] = blank
+                        }
+
+                        grid.cells.count = width * height
+                        grid.w           = width
+                        grid.h           = height
+                        grid.ready       = false
+
+                        if s64(it[0].(u64)) == 1 {
+                            grid.z       = -1
+                            grid.visible = true
+                        }
+
+                    case "grid_clear"
+                        grid := &this.grids[s64(it[0].(u64)) - 1]
+                        for _, it := range &grid.cells {
+                            it.bytes[0] = ' '
+                            it.count    = 1
+                            it.hl       = 0
+                        }
+
+                    case "grid_line"
+                        grid   := &this.grids[s64(it[0].(u64)) - 1]
+                        row    := s64(it[1].(u64))
+                        row    := grid.cells[row * grid.w..(row + 1) * grid.w]
+                        col    := s64(it[2].(u64))
+                        prevhl := 0
+                        for _, it := range it[3].(mp.Array) {
+                            it    := it.(mp.Array)
+                            str   := it[0].(string)
+                            hl    := if it.count > 1 then s64(it[1].(u64)) else prevhl
+                            count := if it.count > 2 then s64(it[2].(u64)) else 1
+                            for range count {
+                                it := &row[col]
+                                mem.copy(it.bytes.data, str.data, str.count)
+                                it.count = str.count
+                                it.hl    = hl
+                                col     += 1
+                            }
+                            prevhl = hl
+                        }
+                        grid.ready = false
+
+                    case "grid_scroll"
+                        grid  := &this.grids[s64(it[0].(u64)) - 1]
+                        top   := s64(it[1].(u64))
+                        bot   := s64(it[2].(u64))
+                        left  := s64(it[3].(u64))
+                        right := s64(it[4].(u64))
+                        rows  := if it[5] == u64 then s64(it[5].(u64)) else it[5].(s64)
+                        dist  := if rows > 0 then rows else -rows
+                        for i := range bot - top - dist {
+                            y := if rows > 0 then top + i else bot - 1 - i
+                            for x := range left..right {
+                                grid.cells[y * grid.w + x] = grid.cells[(y + rows) * grid.w + x]
+                            }
+                        }
+                        grid.ready = false
+
+                    case "grid_cursor_goto"
+                        this.cursor_grid = s64(it[0].(u64)) - 1
+                        grid   := &this.grids[this.cursor_grid]
+                        grid.cy = s64(it[1].(u64))
+                        grid.cx = s64(it[2].(u64))
+
+                    case "grid_destroy", "win_close", "win_hide"
+                        grid := s64(it[0].(u64)) - 1
+                        if grid >= 0 && grid < this.grids.count {
+                            this.grids[grid].visible = false
+                            this.layout_changed      = true
+                        }
+
+                    case "mode_info_set"
+                        infos := it[1].(mp.Array)
+                        this.modes.reserve(infos.count)
+                        this.modes.count = infos.count
+                        for i, it := range infos {
+                            style := &this.modes[i]
+                            mem.zero(style)
+                            for _, it := range it.(mp.Map) {
+                                if it.key.(string) == {
+                                case "cursor_shape"
+                                    shape := it.value.(string)
+                                    style.vertical   = shape == "vertical"
+                                    style.horizontal = shape == "horizontal"
+
+                                case "cell_percentage"
+                                    style.percentage = f32(it.value.(u64)) / 100
+                                }
+                            }
+                        }
+
+                    case "mode_change"
+                        this.mode = s64(it[1].(u64))
+
+                    case "win_pos"
+                        grid         := &this.grids[s64(it[0].(u64)) - 1]
+                        grid.y        =  s64(it[2].(u64))
+                        grid.x        =  s64(it[3].(u64))
+                        grid.z        =  0
+                        grid.no_mouse =  false
+                        grid.visible  =  true
+                        grid.ready    =  false
+
+                    case "win_float_pos"
+                        id   := s64(it[0].(u64)) - 1
+                        grid := &this.grids[id]
+
+                        if it.count > 10 {
+                            grid.y = s64(to_f32(it[9]))
+                            grid.x = s64(to_f32(it[10]))
+                        } else {
+                            anchor := it[2].(string)
+                            parent := s64(it[3].(u64)) - 1
+                            y      := s64(to_f32(it[4])) + this.grids[parent].y
+                            x      := s64(to_f32(it[5])) + this.grids[parent].x
+
+                            if anchor[0] == 'S' then y -= grid.h
+                            if anchor[1] == 'E' then x -= grid.w
+                            grid.x = max(0, min(x, this.grids[0].w - grid.w))
+                            grid.y = max(0, min(y, this.grids[0].h - grid.h))
+                        }
+
+                        grid.z              = if it.count > 7 then s64(it[7].(u64)) else 50
+                        grid.visible        = true
+                        grid.no_mouse       = !it[6].(bool)
+                        this.layout_changed = true
+
+                    case "win_viewport"
+                        id := s64(it[0].(u64)) - 1
+                        if it.count > 7 && id < this.grids.count {
+                            this.grids[id].scroll_pending += s64(to_f32(it[7]))
+                        }
+
+                    case "win_viewport_margins"
+                        id := s64(it[0].(u64)) - 1
+                        if id < this.grids.count {
+                            this.grids[id].top    = s64(it[2].(u64))
+                            this.grids[id].bottom = s64(it[3].(u64))
+                        }
+
+                    case "flush"
+                        for _, it := range &this.grids {
+                            if it.dirty && it.z > 0 {
+                                this.layout_changed = true
+                            }
+                        }
+
+                        for _, it := range &this.grids {
+                            if it.dirty || this.layout_changed {
+                                it.ready = false
+                                it.dirty = false
+                            }
+                            it.scroll_delta  += it.scroll_pending
+                            it.scroll_pending = 0
+                        }
+                        this.layout_changed = false
+                        glfw.PostEmptyEvent()
+                        this.arena.head = 0
+
+                    case "msg_set_pos"
+                        grid := s64(it[0].(u64)) - 1
+                        if grid >= 0 && grid < this.grids.count {
+                            grid        := &this.grids[grid]
+                            grid.x       = 0
+                            grid.y       = s64(it[1].(u64))
+                            grid.z       = 200
+                            grid.visible = true
+                            this.layout_changed = true
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    return null
+}
+
+cell_style :: (this: &Neovim, id: s64) -> Font_Style, s64, s64 {
+    fg    := this.default_fg
+    bg    := this.default_bg
+    style := Font_Style.REGULAR
+    if id > 0 && id < this.highlights.count {
+        hl := this.highlights[id]
+        if hl.fg != -1          then fg     = hl.fg
+        if hl.bg != -1          then bg     = hl.bg
+        if hl.bold              then style  = .BOLD
+        if hl.italic            then style  = .ITALIC
+        if hl.bold && hl.italic then style  = .BOLD_ITALIC
+        if hl.reverse           then fg, bg = bg, fg
+    }
+    return style, fg, bg
+}
+
+is_above :: (this: &Neovim, a: s64, b: s64) -> bool {
+    za := this.grids[a].z
+    zb := this.grids[b].z
+    return za > zb || (za == zb && a > b)
+}
+
+is_covered :: (this: &Neovim, i: s64, x: s64, y: s64) -> bool {
+    for j, it := range &this.grids {
+        if !it.visible || !this.is_above(j, i) {
+            continue
+        }
+
+        if x >= it.x && x < it.x + it.w && y >= it.y && y < it.y + it.h {
+            cell  := &it.cells[(y - it.y) * it.w + (x - it.x)]
+            blank := cell.count == 1 && cell.bytes[0] == ' '
+            if !blank || this.bg_alpha(cell.hl) >= 1 {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+bg_alpha :: (this: &Neovim, id: s64) -> f32 {
+    if id > 0 && id < this.highlights.count {
+        return 1 - f32(this.highlights[id].blend) / 100
+    }
+    return 1
+}
+
+same_run :: (this: &Neovim, grid: &Grid, x: s64) -> bool {
+    a := &grid.cells[grid.cy * grid.w + grid.cx]
+    b := &grid.cells[grid.cy * grid.w + x]
+    if !is_complex(b) || is_wide(grid, x, grid.cy) {
+        return false
+    }
+
+    sa, fa, _ := this.cell_style(a.hl)
+    sc, fc, _ := this.cell_style(b.hl)
+    return sa == sc && fa == fc
+}
+
+Mouse :: struct {
+    x, y:     f32
+    button:   string
+    grid:     s64
+    row, col: s64
+    scroll_x: f32
+    scroll_y: f32
+}
+
+grid_at :: (this: &Neovim, x: s64, y: s64) -> s64 {
+    best := 0
+    for i, it := range &this.grids {
+        if !it.visible || it.no_mouse { continue }
+        if x >= it.x && x < it.x + it.w && y >= it.y && y < it.y + it.h {
+            if this.is_above(i, best) { best = i }
+        }
+    }
+    return best
+}
+
+mouse_cell :: (this: &Neovim, mouse: &Mouse, i: s64, cell: math.Vector2) -> s64, s64 {
+    grid := &this.grids[i]
+    row  := s64((mouse.y / cell.y).floor()) - grid.y
+    col  := s64((mouse.x / cell.x).floor()) - grid.x
+    return max(0, min(row, grid.h - 1)), max(0, min(col, grid.w - 1))
+}
+
+mouse_mods :: (mods: s32, buf: []u8) -> string {
+    n := 0
+    if (mods & glfw.MOD_CONTROL) != 0 { n = append(buf, n, "C") }
+    if (mods & glfw.MOD_SHIFT)   != 0 { n = append(buf, n, "S") }
+    if (mods & glfw.MOD_ALT)     != 0 { n = append(buf, n, "A") }
+    return string(buf[..n])
+}
+
+send_mouse :: (this: &Neovim, button: string, action: string, mods: string, grid: s64, row: s64, col: s64) -> error {
+    w := this.process.stdin
+    mp.encode_array(w, 3)?
+    {
+        mp.encode_s64(w, 2)?
+        mp.encode_string(w, "nvim_input_mouse")?
+
+        mp.encode_array(w, 6)?
+        {
+            mp.encode_string(w, button)?
+            mp.encode_string(w, action)?
+            mp.encode_string(w, mods)?
+            mp.encode_s64(w, grid + 1)?
+            mp.encode_s64(w, row)?
+            mp.encode_s64(w, col)?
+        }
+    }
+    return w.flush()
+}
