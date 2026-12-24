@@ -7,6 +7,7 @@ Neovim :: struct {
 
     default_fg: s64
     default_bg: s64
+    default_sp: s64
 
     cursor_grid: s64
     cursor_text: glr.Text
@@ -29,13 +30,12 @@ Grid :: struct {
     cx, cy:   s64
     visible:  bool
     no_mouse: bool
+    ready:    bool
 
-    text:  glr.Text
-    ready: bool
-
-    // Smooth
-    old_text:       glr.Text
     bg, old_bg:     [..]math.Vector4
+    deco, old_deco: [..]Decoration
+    text, old_text: glr.Text
+
     top, bottom:    s64
     scroll_pending: s64
     scroll_delta:   s64
@@ -58,6 +58,7 @@ Highlight :: struct {
     strikethrough: bool
     fg:            s64
     bg:            s64
+    sp:            s64
     blend:         s64
 }
 
@@ -85,7 +86,10 @@ free :: (this: &Neovim) {
     for _, it := range &this.grids {
         it.bg.free()
         it.old_bg.free()
+        it.deco.free()
+        it.old_deco.free()
         it.text.free()
+        it.old_text.free()
         it.cells.free()
     }
     this.grids.free()
@@ -232,6 +236,7 @@ handle_message :: (this: &Neovim, allocator := default_allocator) -> error {
                         mem.zero(hl)
                         hl.fg = -1
                         hl.bg = -1
+                        hl.sp = -1
                         for _, it := range props {
                             if it.key.(string) == {
                             case "bold"
@@ -243,7 +248,7 @@ handle_message :: (this: &Neovim, allocator := default_allocator) -> error {
                             case "reverse"
                                 hl.reverse = it.value.(bool)
 
-                            case "underline"
+                            case "underline", "undercurl", "underdouble", "underdotted", "underdashed"
                                 hl.underline = it.value.(bool)
 
                             case "strikethrough"
@@ -255,6 +260,9 @@ handle_message :: (this: &Neovim, allocator := default_allocator) -> error {
                             case "background"
                                 hl.bg = s64(it.value.(u64))
 
+                            case "special"
+                                hl.sp = s64(it.value.(u64))
+
                             case "blend"
                                 hl.blend = s64(it.value.(u64))
                             }
@@ -263,6 +271,7 @@ handle_message :: (this: &Neovim, allocator := default_allocator) -> error {
                     case "default_colors_set"
                         this.default_fg = s64(it[0].(u64))
                         this.default_bg = s64(it[1].(u64))
+                        this.default_sp = s64(it[2].(u64))
 
                     case "grid_resize"
                         grid   := s64(it[0].(u64)) - 1
@@ -592,4 +601,30 @@ send_mouse :: (this: &Neovim, button: string, action: string, mods: string, grid
         }
     }
     return w.flush()
+}
+
+Decoration :: struct {
+    x, y, w, h: f32
+    color:      math.Vector4
+}
+
+add_decorations :: (this: &Neovim, size: f32, list: &[..]Decoration, id: s64, x: s64, y: s64, cell: math.Vector2) {
+    if id <= 0 || id >= this.highlights.count {
+        return
+    }
+
+    hl       := this.highlights[id]
+    _, fg, _ := this.cell_style(id)
+    px       := f32(x) * cell.x
+    py       := f32(y) * cell.y
+    t        := max(size / 16, 1)
+
+    if hl.underline {
+        color := if hl.sp != -1 then hl.sp else fg
+        list.push({px, py + cell.y - t - 1, cell.x, t, rgba_to_vector4(color)})
+    }
+
+    if hl.strikethrough {
+        list.push({px, py + (cell.y * 0.55).floor(), cell.x, t, rgba_to_vector4(fg)})
+    }
 }

@@ -273,14 +273,20 @@ main :: () {
                         grid.old_bg = grid.bg
                         grid.bg = colors
 
+                        lines := grid.old_deco
+                        grid.old_deco = grid.deco
+                        grid.deco = lines
+
                         rows := f32(grid.h - grid.top - grid.bottom)
                         grid.anim  = max(-rows, min(rows, grid.anim + f32(delta)))
                         grid.shift = grid.anim
                     }
 
                     grid.text.clear()
+                    grid.deco.count = 0 // New
                     grid.bg.reserve(n)
                     grid.bg.count = n
+
                     for y := range grid.h {
                         start        := 0
                         run_style    := Font_Style.REGULAR
@@ -297,13 +303,17 @@ main :: () {
                             alpha := nvim.bg_alpha(cell.hl)
                             grid.bg[y * grid.w + x] = {color.r * alpha, color.g * alpha, color.b * alpha, alpha}
 
+                            covered := nvim.is_covered(i, x + grid.x, y + grid.y)
+                            if !covered {
+                                nvim.add_decorations(font_size, &grid.deco, cell.hl, x, y, extents)
+                            }
+
                             if cell.count == 0 {
                                 continue
                             }
 
                             wide    := is_wide(grid, x, y)
                             complex := is_complex(cell)
-                            covered := nvim.is_covered(i, x + grid.x, y + grid.y)
 
                             if covered || (!join && (wide || prev_wide || complex != prev_complex || style != run_style || fg != run_fg)) {
                                 flush_run(&grid.text, fonts[run_style], font_size, &sb, rgba_to_vector4(run_fg), start, x, extents.x)
@@ -334,14 +344,14 @@ main :: () {
                 a   := grid.anim
 
                 limit := f32(nvim.grids[0].h - grid.y)
-                draw_layer(grid, &grid.text, grid.bg[..], 0, 0, min(top, limit), extents, width, height)
-                draw_layer(grid, &grid.text, grid.bg[..], 0, end, min(f32(grid.h), limit), extents, width, height)
-                draw_layer(grid, &grid.text, grid.bg[..], a, max(top, top + a), min(min(end, end + a), limit), extents, width, height)
+                draw_layer(grid, &grid.text, grid.bg, grid.deco, 0, 0, min(top, limit), extents, width, height)
+                draw_layer(grid, &grid.text, grid.bg, grid.deco, 0, end, min(f32(grid.h), limit), extents, width, height)
+                draw_layer(grid, &grid.text, grid.bg, grid.deco, a, max(top, top + a), min(min(end, end + a), limit), extents, width, height)
 
                 if a != 0 {
                     from := if a > 0 then top else max(top, end + a)
                     to   := if a > 0 then min(end, top + a) else end
-                    draw_layer(grid, &grid.old_text, grid.old_bg[..], a - grid.shift, from, min(to, limit), extents, width, height)
+                    draw_layer(grid, &grid.old_text, grid.old_bg, grid.old_deco, a - grid.shift, from, min(to, limit), extents, width, height)
                     animating = true
                 }
             }
@@ -465,7 +475,7 @@ draw_rect :: inline (x: f32, y: f32, w: f32, h: f32, color: math.Vector4) {
     glr.draw_quad({x, y}, {x + w, y}, {x + w, y + h}, {x, y + h}, color)
 }
 
-draw_layer :: (grid: &Grid, text: &glr.Text, bg: []math.Vector4, offset: f32, from: f32, to: f32, cell: math.Vector2, width: s32, height: s32) {
+draw_layer :: (grid: &Grid, text: &glr.Text, bg: []math.Vector4, deco: []Decoration, offset: f32, from: f32, to: f32, cell: math.Vector2, width: s32, height: s32) {
     if from >= to {
         return
     }
@@ -475,6 +485,9 @@ draw_layer :: (grid: &Grid, text: &glr.Text, bg: []math.Vector4, offset: f32, fr
         s32(f32(grid.w) * cell.x), s32((to - from) * cell.y)
     )
 
+    gl.Enable(gl.BLEND)
+    gl.BlendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+
     glr.use_color_shader()
     for y := range grid.h {
         for x := range grid.w {
@@ -483,7 +496,11 @@ draw_layer :: (grid: &Grid, text: &glr.Text, bg: []math.Vector4, offset: f32, fr
     }
     text.draw({f32(grid.x) * cell.x, (f32(grid.y) + offset) * cell.y})
 
-    glr.flush()
+    glr.use_color_shader()
+    for _, d := range deco {
+        draw_rect(f32(grid.x) * cell.x + d.x, (f32(grid.y) + offset) * cell.y + d.y, d.w, d.h, d.color)
+    }
+    glr.end()
 }
 
 Font_Style :: enum {
