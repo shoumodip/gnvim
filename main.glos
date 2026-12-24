@@ -110,7 +110,7 @@ main :: () {
                             if it.key >= glfw.KEY_A && it.key <= glfw.KEY_Z {
                                 ch[0] += 32
                             }
-                            name = string(ch[..1])
+                            name = string(ch)
                         }
 
                         if name != "" {
@@ -160,9 +160,9 @@ main :: () {
                     }
 
                     button := ""
-                    if it.button == glfw.MOUSE_BUTTON_LEFT   { button = "left" }
-                    if it.button == glfw.MOUSE_BUTTON_RIGHT  { button = "right" }
-                    if it.button == glfw.MOUSE_BUTTON_MIDDLE { button = "middle" }
+                    if it.button == glfw.MOUSE_BUTTON_LEFT   then button = "left"
+                    if it.button == glfw.MOUSE_BUTTON_RIGHT  then button = "right"
+                    if it.button == glfw.MOUSE_BUTTON_MIDDLE then button = "middle"
                     if button != "" {
                         press := it.action == glfw.PRESS
                         if press {
@@ -176,7 +176,7 @@ main :: () {
 
                         action := if press then "press" else "release"
                         buf: [4]u8
-                        nvim.send_mouse(button, action, mouse_mods(it.mods, buf[..]), mouse.grid, row, col)!
+                        nvim.send_mouse(button, action, mouse_mods(it.mods, buf), mouse.grid, row, col)!
                     }
                 }
 
@@ -283,7 +283,7 @@ main :: () {
                     }
 
                     grid.text.clear()
-                    grid.deco.count = 0 // New
+                    grid.deco.count = 0
                     grid.bg.reserve(n)
                     grid.bg.count = n
 
@@ -320,7 +320,7 @@ main :: () {
                             }
 
                             if !covered {
-                                if sb[..].count == 0 {
+                                if sb.count == 0 {
                                     start     = x
                                     run_style = style
                                     run_fg    = fg
@@ -370,8 +370,13 @@ main :: () {
                     first := grid.cx
                     last  := grid.cx + cells
                     if complex {
-                        for first > 0 && nvim.same_run(grid, first - 1) { first -= 1 }
-                        for last < grid.w && nvim.same_run(grid, last) { last += 1 }
+                        for first > 0 && nvim.same_run(grid, first - 1) {
+                            first -= 1
+                        }
+
+                        for last < grid.w && nvim.same_run(grid, last) {
+                            last += 1
+                        }
                     }
 
                     run_x := f32(grid.x + first) * extents.x
@@ -385,7 +390,7 @@ main :: () {
                             c := &grid.cells[grid.cy * grid.w + i]
                             sb.push(...c.bytes[..c.count])
                         }
-                        before := if sb[..].count > 0 then glr.prepare_text(fonts[font_style], font_size, string(sb[..])).x else 0
+                        before := if sb.count > 0 then glr.prepare_text(fonts[font_style], font_size, string(sb[..])).x else 0
 
                         sb.push(...cell.bytes[..cell.count])
                         through := glr.prepare_text(fonts[font_style], font_size, string(sb[..])).x
@@ -582,7 +587,7 @@ is_wide :: inline (grid: &Grid, x: s64, y: s64) -> bool {
 }
 
 flush_run :: (text: &glr.Text, font: &glr.Font, size: f32, sb: &strings.Builder, color: math.Vector4, col: s64, end: s64, cell_w: f32) {
-    if sb[..].count == 0 {
+    if sb.count == 0 {
         return
     }
 

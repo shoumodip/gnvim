@@ -577,9 +577,9 @@ mouse_cell :: (this: &Neovim, mouse: &Mouse, i: s64, cell: math.Vector2) -> s64,
 
 mouse_mods :: (mods: s32, buf: []u8) -> string {
     n := 0
-    if (mods & glfw.MOD_CONTROL) != 0 { n = append(buf, n, "C") }
-    if (mods & glfw.MOD_SHIFT)   != 0 { n = append(buf, n, "S") }
-    if (mods & glfw.MOD_ALT)     != 0 { n = append(buf, n, "A") }
+    if (mods & glfw.MOD_CONTROL) != 0 then n = append(buf, n, "C")
+    if (mods & glfw.MOD_SHIFT)   != 0 then n = append(buf, n, "S")
+    if (mods & glfw.MOD_ALT)     != 0 then n = append(buf, n, "A")
     return string(buf[..n])
 }
 
