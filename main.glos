@@ -42,6 +42,8 @@ main :: () {
     nvim := new_nvim(...os.args[1..], smooth_scrolling = SMOOTH_SCROLLING)!
     defer nvim.free()
     nvim.send_ui_attach(s64((f32(width) / extents.x).floor()), s64((f32(height) / extents.y).floor()))!
+    nvim.send_command("set cmdheight=1")!
+    nvim.send_command("autocmd VimEnter * set cmdheight=1")!
 
     thread := os.new_thread((arg: rawptr) {
         nvim := &Neovim(arg)
@@ -468,6 +470,8 @@ main :: () {
                 }
             }
 
+            draw_overlay(&nvim, fonts, font_size, extents, width, height)
+            draw_popupmenu(&nvim, regular, font_size, extents, width, height)
             glr.end()
         }
 
@@ -524,7 +528,240 @@ draw_layer :: (grid: &Grid, text: &glr.Text, bg: []math.Vector4, deco: []Decorat
     for _, d := range deco {
         draw_rect(f32(grid.x) * cell.x + d.x, (f32(grid.y) + offset) * cell.y + d.y, d.w, d.h, d.color)
     }
-    glr.end()
+    glr.flush()
+}
+
+RADIUS  :: 10
+PADDING :: 12
+
+mix :: inline (a: math.Vector4, b: math.Vector4, t: f32) -> math.Vector4 {
+    return {a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, 1}
+}
+
+fade :: inline (c: math.Vector4, a: f32) -> math.Vector4 {
+    return {c.r * a, c.g * a, c.b * a, c.a * a}
+}
+
+draw_round :: (x: f32, y: f32, w: f32, h: f32, radius: f32, color: math.Vector4) {
+    r := min(radius, (min(w, h) / 2).floor())
+    draw_rect(x, y + r, w, h - 2 * r, color)
+
+    for i := range s64(r) {
+        dy    := r - f32(i) - 0.5
+        inset := r - (r * r - dy * dy).sqrt()
+        whole := inset.ceil()
+        edge  := fade(color, whole - inset)
+        for side := range 2 {
+            row := if side == 0 then y + f32(i) else y + h - 1 - f32(i)
+            draw_rect(x + whole, row, w - 2 * whole, 1, color)
+            draw_rect(x + whole - 1, row, 1, 1, edge)
+            draw_rect(x + w - whole, row, 1, 1, edge)
+        }
+    }
+}
+
+draw_panel :: (x: f32, y: f32, w: f32, h: f32, bg: math.Vector4, fg: math.Vector4) {
+    for i := range 4 {
+        s := f32(i + 1) * 2
+        draw_round(x - s, y - s, w + 2 * s, h + 2 * s, RADIUS + s, {0, 0, 0, 0.05})
+    }
+
+    draw_round(x, y, w, h, RADIUS, mix(bg, fg, 0.18))
+    draw_round(x + 1, y + 1, w - 2, h - 2, RADIUS - 1, mix(bg, fg, 0.04))
+}
+
+draw_message :: (nvim: &Neovim, fonts: []&glr.Font, size: f32, origin: math.Vector2, cell: math.Vector2) {
+    text := string(nvim.message[..])
+    x    := f32(0)
+    line := 0
+
+    for _, span := range nvim.spans {
+        part          := text[span.start..span.start + span.count]
+        style, fg, bg := nvim.cell_style(span.id)
+        first         := 0
+
+        for i := range part.count + 1 {
+            if i < part.count && part[i] != '\n' {
+                continue
+            }
+
+            y := f32(line) * cell.y
+            if i > first {
+                nvim.overlay.cursor = {x, y}
+                nvim.overlay.push(fonts[style], size, part[first..i], rgba_to_vector4(fg))
+                next := nvim.overlay.cursor.x
+                if bg != nvim.default_bg {
+                    draw_rect(origin.x + x, origin.y + y, next - x, cell.y, rgba_to_vector4(bg))
+                }
+                x = next
+            }
+
+            if i < part.count {
+                line += 1
+                x = 0
+            }
+            first = i + 1
+        }
+    }
+}
+
+draw_overlay :: (nvim: &Neovim, fonts: []&glr.Font, size: f32, cell: math.Vector2, width: s32, height: s32) {
+    message := string(nvim.message[..])
+    prompt  := string(nvim.prompt[..])
+    if !nvim.confirming && message == "" && prompt == "" {
+        return
+    }
+
+    lines   := 1
+    longest := 0
+    column  := 0
+    for i, c := range message {
+        if c == '\n' {
+            lines += 1
+            column = 0
+        } else if (c & 0xC0) != 0x80 {
+            column += 1
+            longest = max(longest, column)
+        }
+    }
+
+    regular := fonts[Font_Style.REGULAR]
+    fg      := rgba_to_vector4(nvim.default_fg)
+    bg      := rgba_to_vector4(nvim.default_bg)
+
+    glr.flush()
+    gl.BlendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+    glr.use_color_shader()
+    nvim.overlay.clear()
+
+    if nvim.confirming {
+        w := f32(max(40, max(longest, prompt.count) + 4)) * cell.x
+        h := f32(lines + 4) * cell.y
+        x := ((f32(width) - w) / 2).floor()
+        y := ((f32(height) - h) / 2).floor()
+
+        draw_rect(0, 0, f32(width), f32(height), {0, 0, 0, 0.5})
+        draw_panel(x, y, w, h, bg, fg)
+
+        origin := math.Vector2 {x + 2 * cell.x, y + cell.y}
+        draw_message(nvim, fonts, size, origin, cell)
+        if prompt.count != 0 {
+            nvim.overlay.cursor = {0, f32(lines + 1) * cell.y}
+            nvim.overlay.push(regular, size, prompt, fg)
+        }
+        nvim.overlay.draw({origin.x, origin.y})
+    } else if prompt.count != 0 {
+        command := string(nvim.command[..])
+
+        w := min(f32(60) * cell.x, f32(width) - 4 * cell.x)
+        h := cell.y + 2 * PADDING
+        x := ((f32(width) - w) / 2).floor()
+        y := (f32(height) * 0.2).floor()
+        draw_panel(x, y, w, h, bg, fg)
+
+        left  := x + PADDING
+        top   := y + PADDING
+        inner := w - 2 * PADDING
+
+        nvim.overlay.push(regular, size, prompt, mix(bg, fg, 0.55))
+        start := nvim.overlay.cursor.x
+        if command.count != 0 {
+            nvim.overlay.push(regular, size, command, fg)
+        }
+
+        before := if nvim.command_pos > 0 then glr.prepare_text(regular, size, command[..nvim.command_pos]).x else 0
+        caret  := start + before
+        shift  := max(caret + 2 - inner, 0)
+
+        glr.flush()
+        gl.Enable(gl.SCISSOR_TEST)
+        gl.Scissor(s32(left), s32(f32(height) - top - cell.y), s32(inner), s32(cell.y))
+        nvim.overlay.draw({left - shift, top})
+        glr.use_color_shader()
+        draw_rect(left - shift + caret, top, 2, cell.y, fg)
+        glr.flush()
+        gl.Disable(gl.SCISSOR_TEST)
+    } else {
+        screen_rows := if nvim.grids.count > 0 then nvim.grids[0].h else s64(f32(height) / cell.y)
+        y := f32(screen_rows - lines) * cell.y
+
+        draw_rect(0, y, f32(width), f32(height) - y, bg)
+        draw_message(nvim, fonts, size, {0, y}, cell)
+        nvim.overlay.draw({0, y})
+    }
+}
+
+draw_popupmenu :: (nvim: &Neovim, font: &glr.Font, size: f32, cell: math.Vector2, width: s32, height: s32) {
+    count := nvim.pum_items.count
+    if !nvim.pum_visible || count == 0 {
+        return
+    }
+
+    rows := min(count, 10)
+    if nvim.selected >= 0 {
+        if nvim.selected < nvim.pum_first {
+            nvim.pum_first = nvim.selected
+        }
+
+        if nvim.selected >= nvim.pum_first + rows {
+            nvim.pum_first = nvim.selected - rows + 1
+        }
+    }
+    nvim.pum_first = max(0, min(nvim.pum_first, count - rows))
+
+    row_h := (cell.y * 1.35).floor()
+    h     := f32(rows) * row_h + PADDING
+    x, y, w: f32
+
+    if nvim.pum_grid == -1 {
+        w = min(f32(60) * cell.x, f32(width) - 4 * cell.x)
+        x = ((f32(width) - w) / 2).floor()
+        y = (f32(height) * 0.2).floor() + cell.y + 2 * PADDING + 8
+    } else {
+        grid := &nvim.grids[nvim.pum_grid]
+        w = f32(40) * cell.x
+        x = f32(grid.x + nvim.pum_col) * cell.x
+        y = f32(grid.y + nvim.pum_row + 1) * cell.y
+        if y + h > f32(height) {
+            y -= h + cell.y
+        }
+        x = max(min(x, f32(width) - w), 0)
+    }
+
+    fg := rgba_to_vector4(nvim.default_fg)
+    bg := rgba_to_vector4(nvim.default_bg)
+
+    glr.flush()
+    gl.BlendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+    glr.use_color_shader()
+    draw_panel(x, y, w, h, bg, fg)
+
+    top := y + PADDING / 2
+    if nvim.selected >= 0 {
+        row := top + f32(nvim.selected - nvim.pum_first) * row_h
+        draw_round(x + 6, row, w - 12, row_h, 6, fade(fg, 0.14))
+    }
+
+    nvim.pum_text.clear()
+    for r := range rows {
+        item := nvim.pum_items[nvim.pum_first + r]
+        nvim.pum_text.cursor = {0, f32(r) * row_h}
+        if item.word.count != 0 {
+            nvim.pum_text.push(font, size, item.word, fg)
+        }
+
+        if item.kind.count != 0 {
+            nvim.pum_text.push(font, size, "  ", fg)
+            nvim.pum_text.push(font, size, item.kind, mix(bg, fg, 0.55))
+        }
+    }
+
+    glr.flush()
+    gl.Enable(gl.SCISSOR_TEST)
+    gl.Scissor(s32(x + 1), s32(f32(height) - y - h), s32(w - 2), s32(h))
+    nvim.pum_text.draw({x + PADDING, top + (row_h - cell.y) / 2})
+    glr.flush()
+    gl.Disable(gl.SCISSOR_TEST)
 }
 
 Font_Style :: enum {
