@@ -1121,8 +1121,7 @@ open_tab :: (tabs: &[..]&Neovim, cols: s64, rows: s64, args: ...string) -> error
     tab.rows = rows
 
     tab.send_ui_attach(cols, rows)?
-    // tab.send_command("set mousescroll=ver:1,hor:1 cmdheight=1 title titlestring=%t")?
-    tab.send_command("set cmdheight=1 title titlestring=%t")?
+    tab.send_command("set cmdheight=1 title titlestring=%f")?
     tab.send_command("autocmd VimEnter * set cmdheight=1")?
 
     tab.thread = os.new_thread((arg: rawptr) {
