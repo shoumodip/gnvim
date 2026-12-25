@@ -9,3 +9,4 @@ FALLBACK_FONTS :: [?]string {
 }
 
 SMOOTH_SCROLLING :: true
+UI_CMDLINE_WIDTH :: 0.6

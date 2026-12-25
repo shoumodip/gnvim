@@ -486,7 +486,7 @@ main :: () {
             gl.Disable(gl.SCISSOR_TEST)
             if nvim.cursor_grid < nvim.grids.count {
                 grid := &nvim.grids[nvim.cursor_grid]
-                if grid.visible && grid.cx < grid.w && grid.cy < grid.h {
+                if nvim.prompt.count == 0 && grid.visible && grid.cx < grid.w && grid.cy < grid.h {
                     cell               := &grid.cells[grid.cy * grid.w + grid.cx]
                     font_style, fg, bg := nvim.cell_style(cell.hl)
 
@@ -862,10 +862,10 @@ draw_overlay :: (nvim: &Neovim, fonts: []&glr.Font, size: f32, cell: math.Vector
             nvim.overlay.push(regular, size, prompt, fg)
         }
         nvim.overlay.draw({origin.x, origin.y})
-    } else if prompt.count != 0 {
+    } else if prompt != "" {
         command := string(nvim.command[..])
 
-        w := min(f32(60) * cell.x, f32(width) - 4 * cell.x)
+        w := (f32(width) * UI_CMDLINE_WIDTH).floor()
         h := cell.y + 2 * PADDING
         x := ((f32(width) - w) / 2).floor()
         y := (f32(height) * 0.2).floor()
@@ -926,7 +926,7 @@ draw_popupmenu :: (nvim: &Neovim, font: &glr.Font, size: f32, cell: math.Vector2
     x, y, w: f32
 
     if nvim.pum_grid == -1 {
-        w = min(f32(60) * cell.x, f32(width) - 4 * cell.x)
+        w = (f32(width) * UI_CMDLINE_WIDTH).floor()
         x = ((f32(width) - w) / 2).floor()
         y = (f32(height) * 0.2).floor() + cell.y + 2 * PADDING + 8
     } else {
