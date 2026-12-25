@@ -40,6 +40,7 @@ Neovim :: struct {
     spans:       [..]Span
     last_start:  s64
     last_span:   s64
+    carriage:    bool
 
     // Popup menu
     pum_visible: bool
@@ -576,7 +577,7 @@ handle_message :: (this: &Neovim, allocator := default_allocator) -> error {
                                 if !append {
                                     this.last_start = this.message.count
                                     this.last_span  = this.spans.count
-                                    if this.message.count != 0 {
+                                    if this.message.count != 0 && !this.carriage {
                                         this.spans.push({this.message.count, 1, 0})
                                         this.message.push('\n')
                                     }
@@ -593,8 +594,30 @@ handle_message :: (this: &Neovim, allocator := default_allocator) -> error {
                                         continue
                                     }
 
-                                    this.spans.push({this.message.count, str.count, s64(chunk[0].(u64))})
-                                    this.message.push(...[]u8(str))
+                                    start := this.message.count
+                                    for i := range str.count {
+                                        c := str[i]
+                                        if c == '\r' {
+                                            this.carriage = true
+                                            continue
+                                        }
+
+                                        if this.carriage && c != '\n' {
+                                            n := this.message.count
+                                            for n > 0 && this.message[n - 1] != '\n' {
+                                                n -= 1
+                                            }
+                                            this.truncate_message(n)
+                                            start = min(start, n)
+                                        }
+
+                                        this.carriage = false
+                                        this.message.push(c)
+                                    }
+
+                                    if this.message.count > start {
+                                        this.spans.push({start, this.message.count - start, s64(chunk[0].(u64))})
+                                    }
                                 }
 
                                 this.confirming = kind == "confirm" || kind == "confirm_sub"
@@ -753,7 +776,23 @@ add_chunks :: inline (sb: &strings.Builder, chunks: mp.Array) {
 
 clear_message :: inline (this: &Neovim) {
     this.message.count = 0
-    this.spans.count = 0
+    this.spans.count   = 0
+    this.carriage      = false
+}
+
+truncate_message :: (this: &Neovim, n: s64) {
+    this.message.count = n
+    for this.spans.count > 0 && this.spans[this.spans.count - 1].start >= n {
+        this.spans.count -= 1
+    }
+
+    if this.spans.count > 0 {
+        span := &this.spans[this.spans.count - 1]
+        span.count = min(span.count, n - span.start)
+    }
+
+    this.last_start = min(this.last_start, n)
+    this.last_span  = min(this.last_span, this.spans.count)
 }
 
 Mouse :: struct {
