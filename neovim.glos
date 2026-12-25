@@ -38,6 +38,8 @@ Neovim :: struct {
     confirming:  bool
     overlay:     glr.Text
     spans:       [..]Span
+    last_start:  s64
+    last_span:   s64
 
     // Popup menu
     pum_visible: bool
@@ -552,33 +554,57 @@ handle_message :: (this: &Neovim, allocator := default_allocator) -> error {
                     case "msg_show"
                         kind := it[0].(string)
                         if kind != "search_count" && kind != "return_prompt" {
-                            append := it.count > 4 && it[4].(bool)
-                            if !append || this.message.count == 0 {
-                                this.clear_message()
-                            }
+                            replace := it[2].(bool)
+                            append  := it.count > 4 && it[4].(bool)
 
+                            blank := true
                             for _, chunk := range it[1].(mp.Array) {
-                                chunk := chunk.(mp.Array)
-                                str   := chunk[1].(string)
-                                if this.message.count == 0 {
-                                    str = str.trim_left('\n')
+                                str := chunk.(mp.Array)[1].(string)
+                                for _, c := range str {
+                                    if c != ' ' && c != '\n' && c != '\r' {
+                                        blank = false
+                                    }
                                 }
-
-                                if str == "" {
-                                    continue
-                                }
-
-                                this.spans.reserve(this.spans.count + 1)
-                                this.spans.count += 1
-                                this.spans[this.spans.count - 1] = {this.message.count, str.count, s64(chunk[0].(u64))}
-                                wprint(&this.message, "\{str}")
                             }
 
-                            this.confirming = kind == "confirm" || kind == "confirm_sub"
+                            if !blank {
+                                if replace && !append {
+                                    this.message.count = this.last_start
+                                    this.spans.count   = this.last_span
+                                }
+
+                                if !append {
+                                    this.last_start = this.message.count
+                                    this.last_span  = this.spans.count
+                                    if this.message.count != 0 {
+                                        this.spans.push({this.message.count, 1, 0})
+                                        this.message.push('\n')
+                                    }
+                                }
+
+                                for _, chunk := range it[1].(mp.Array) {
+                                    chunk := chunk.(mp.Array)
+                                    str   := chunk[1].(string)
+                                    if this.message.count == 0 {
+                                        str = str.trim_left('\n')
+                                    }
+
+                                    if str == "" {
+                                        continue
+                                    }
+
+                                    this.spans.push({this.message.count, str.count, s64(chunk[0].(u64))})
+                                    this.message.push(...[]u8(str))
+                                }
+
+                                this.confirming = kind == "confirm" || kind == "confirm_sub"
+                            }
                         }
 
                     case "msg_clear"
                         this.clear_message()
+                        this.last_start = 0
+                        this.last_span  = 0
                         this.confirming = false
 
                     case "cmdline_show"
