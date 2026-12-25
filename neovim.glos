@@ -60,6 +60,8 @@ Neovim :: struct {
 
     showmode:    strings.Builder
     showmode_id: s64
+
+    order: [..]s64
 }
 
 Pum_Item :: struct {
@@ -133,13 +135,7 @@ free :: (this: &Neovim) {
     this.process.wait()
     this.highlights.free()
     for _, it := range &this.grids {
-        it.bg.free()
-        it.old_bg.free()
-        it.deco.free()
-        it.old_deco.free()
-        it.text.free()
-        it.old_text.free()
-        it.cells.free()
+        it.free()
     }
     this.message.free()
     this.command.free()
@@ -155,7 +151,19 @@ free :: (this: &Neovim) {
     this.title.free()
     this.cwd.free()
     this.showmode.free()
+    this.order.free()
     mem.free(this)
+}
+
+free :: (this: &Grid) {
+    this.cells.free()
+    this.text.free()
+    this.old_text.free()
+    this.bg.free()
+    this.old_bg.free()
+    this.deco.free()
+    this.old_deco.free()
+    mem.zero(this)
 }
 
 send_ui_attach :: (this: &Neovim, width: s64, height: s64) -> error {
@@ -454,13 +462,6 @@ handle_message :: (this: &Neovim, allocator := default_allocator) -> error {
                         grid.cy = s64(it[1].(u64))
                         grid.cx = s64(it[2].(u64))
 
-                    case "grid_destroy", "win_close", "win_hide"
-                        grid := s64(it[0].(u64)) - 1
-                        if grid >= 0 && grid < this.grids.count {
-                            this.grids[grid].visible = false
-                            this.layout_changed      = true
-                        }
-
                     case "mode_info_set"
                         infos := it[1].(mp.Array)
                         this.modes.reserve(infos.count)
@@ -710,6 +711,20 @@ handle_message :: (this: &Neovim, allocator := default_allocator) -> error {
                     case "chdir"
                         this.cwd.count = 0
                         this.cwd.push(...[]u8(it[0].(string)))
+
+                    case "win_close", "win_hide"
+                        grid := s64(it[0].(u64)) - 1
+                        if grid >= 0 && grid < this.grids.count {
+                            this.grids[grid].visible = false
+                            this.layout_changed      = true
+                        }
+
+                    case "grid_destroy"
+                        id := s64(it[0].(u64)) - 1
+                        if id >= 0 && id < this.grids.count {
+                            this.grids[id].free()
+                            this.layout_changed = true
+                        }
                     }
                 }
             }
@@ -742,8 +757,9 @@ is_above :: (this: &Neovim, a: s64, b: s64) -> bool {
 }
 
 is_covered :: (this: &Neovim, i: s64, x: s64, y: s64) -> bool {
-    for j, it := range &this.grids {
-        if !it.visible || !this.is_above(j, i) {
+    for _, j := range this.order {
+        it := &this.grids[j]
+        if !this.is_above(j, i) {
             continue
         }
 

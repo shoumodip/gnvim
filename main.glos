@@ -48,9 +48,6 @@ main :: () {
 
     open_tab(&tabs, s64((f32(width) / extents.x).floor()), s64((f32(height) / extents.y).floor()), ...os.args[1..])!
 
-    order: [..]s64
-    defer order.free()
-
     sb: strings.Builder
     defer sb.free()
 
@@ -354,15 +351,20 @@ main :: () {
                 glfw.SetCursor(window, if on_link then hand else null)
             }
 
-            order.reserve(nvim.grids.count)
-            order.count = nvim.grids.count
+            nvim.order.reserve(nvim.grids.count)
+            nvim.order.count = 0
             for i := range nvim.grids.count {
-                j := i
-                for j > 0 && nvim.is_above(order[j - 1], i) {
-                    order[j] = order[j - 1]
+                if !nvim.grids[i].visible {
+                    continue
+                }
+
+                j := nvim.order.count
+                nvim.order.count += 1
+                for j > 0 && nvim.is_above(nvim.order[j - 1], i) {
+                    nvim.order[j] = nvim.order[j - 1]
                     j -= 1
                 }
-                order[j] = i
+                nvim.order[j] = i
             }
 
             glr.begin(width, view_h)
@@ -370,7 +372,7 @@ main :: () {
             glr.clear_background(rgba_to_vector4(nvim.default_bg))
             gl.Enable(gl.SCISSOR_TEST)
 
-            for _, i := range order {
+            for _, i := range nvim.order {
                 grid := &nvim.grids[i]
                 if !grid.visible {
                     continue
