@@ -21,12 +21,14 @@ main :: () {
     bold        := load_font(DEFAULT_FONT_NAME, .BOLD)!
     italic      := load_font(DEFAULT_FONT_NAME, .ITALIC)!
     bold_italic := load_font(DEFAULT_FONT_NAME, .BOLD_ITALIC)!
+    ui          := load_font(UI_FONT_NAME, .REGULAR)!
     for _, it := range FALLBACK_FONTS {
         it := load_font(it, .REGULAR)!
         regular.add_fallback(it)
         bold.add_fallback(it)
         italic.add_fallback(it)
         bold_italic.add_fallback(it)
+        ui.add_fallback(it)
     }
 
     fonts := [?]&glr.Font {
@@ -36,34 +38,20 @@ main :: () {
         Font_Style.BOLD_ITALIC = bold_italic,
     }
 
-    font_size := f32(DEFAULT_FONT_SIZE)
-    extents   := glr.prepare_text(regular, font_size, "A")
+    font_size      := f32(DEFAULT_FONT_SIZE)
+    extents        := glr.prepare_text(regular, font_size, "A")
+    ui_font_height := glr.prepare_text(ui, UI_FONT_SIZE, "A").y
 
-    nvim := new_nvim(...os.args[1..], smooth_scrolling = SMOOTH_SCROLLING)!
-    defer nvim.free()
-    nvim.send_ui_attach(s64((f32(width) / extents.x).floor()), s64((f32(height) / extents.y).floor()))!
-    nvim.send_command("set cmdheight=1")!
-    nvim.send_command("autocmd VimEnter * set cmdheight=1")!
+    tabs: [..]&Neovim
+    defer tabs.free()
 
-    thread := os.new_thread((arg: rawptr) {
-        nvim := &Neovim(arg)
-        arena: arena.Arena
-        defer arena.free()
-        for !nvim.process.stdout.eof() {
-            if err := nvim.handle_message(&arena); err != null && !nvim.process.stdout.eof() {
-                err!
-            }
-        }
-        nvim.quit = true
-        glfw.PostEmptyEvent()
-    }, rawptr(&nvim))!
+    active:  s64
+    pending: &Neovim
 
-    defer {
-        if !nvim.quit {
-            nvim.send_command("qa!")!
-            thread.join()!
-        }
-    }
+    bar_text: glr.Text
+    defer bar_text.free()
+
+    open_tab(&tabs, s64((f32(width) / extents.x).floor()), s64((f32(height) / extents.y).floor()), ...os.args[1..])!
 
     order: [..]s64
     defer order.free()
@@ -72,39 +60,87 @@ main :: () {
     defer sb.free()
 
     mouse: Mouse
-
     last := glfw.GetTime()
-    for !glfw.WindowShouldClose(window) {
+    for {
         now := glfw.GetTime()
         dt  := f32(min(now - last, 1.0 / 30))
         last = now
         animating := false
 
-        if nvim.quit {
+        i := 0
+        for i < tabs.count {
+            tab := tabs[i]
+            if !tab.quit {
+                i += 1
+                continue
+            }
+
+            tab.thread.join()!
+            if tab == pending {
+                pending = null
+            }
+            tab.free()
+            tabs.remove(i)
+
+            if active > i || active >= tabs.count {
+                active = max(0, active - 1)
+            }
+
+            if tabs.count != 0 {
+                reset_view(tabs[active], &mouse)
+            }
+        }
+
+        if tabs.count == 0 {
             break
         }
+
+        for i, tab := range tabs {
+            if tab.confirming && !tabs[active].confirming {
+                active = i
+                reset_view(tab, &mouse)
+            }
+        }
+        nvim := tabs[active]
 
         for _, it := range glfw.immediate_events {
             if it == {
             case glfw.Event_Window_Size
                 width  = it.width
                 height = it.height
-                nvim.send_ui_try_resize(s64((f32(width) / extents.x).floor()), s64((f32(height) / extents.y).floor()))!
+                glfw.PostEmptyEvent()
 
             case glfw.Event_Key
                 if it.action == glfw.PRESS || it.action == glfw.REPEAT {
-                    if bool(it.mods & glfw.MOD_CONTROL) && bool(it.mods & glfw.MOD_SHIFT) && it.key == glfw.KEY_EQUAL {
-                        font_size += 1
-                        extents    = glr.prepare_text(regular, font_size, "A")
-                        nvim.send_ui_try_resize(s64((f32(width) / extents.x).floor()), s64((f32(height) / extents.y).floor()))!
-                    } else if bool(it.mods & glfw.MOD_CONTROL) && it.key == glfw.KEY_MINUS {
-                        font_size -= 1
-                        extents    = glr.prepare_text(regular, font_size, "A")
-                        nvim.send_ui_try_resize(s64((f32(width) / extents.x).floor()), s64((f32(height) / extents.y).floor()))!
-                    } else if bool(it.mods & glfw.MOD_CONTROL) && it.key == glfw.KEY_EQUAL {
-                        font_size = DEFAULT_FONT_SIZE
-                        extents   = glr.prepare_text(regular, font_size, "A")
-                        nvim.send_ui_try_resize(s64((f32(width) / extents.x).floor()), s64((f32(height) / extents.y).floor()))!
+                    ctrl  := bool(it.mods & glfw.MOD_CONTROL)
+                    shift := bool(it.mods & glfw.MOD_SHIFT)
+                    alt   := bool(it.mods & glfw.MOD_ALT)
+                    size  := font_size
+
+                    if (ctrl && shift && it.key == glfw.KEY_T) || (alt && it.key == glfw.KEY_ENTER) {
+                        open_tab(&tabs, nvim.cols, nvim.rows)!
+                        pending = tabs[tabs.count - 1]
+                        glfw.PostEmptyEvent()
+                    } else if ctrl && it.key == glfw.KEY_TAB {
+                        step  := if shift then tabs.count - 1 else 1
+                        active = (active + step) % tabs.count
+                        nvim   = tabs[active]
+                        reset_view(nvim, &mouse)
+                        glfw.PostEmptyEvent()
+                    } else if ctrl && shift && it.key == glfw.KEY_EQUAL {
+                        size += 1
+                    } else if ctrl && it.key == glfw.KEY_MINUS {
+                        size = max(size - 1, 6)
+                    } else if ctrl && it.key == glfw.KEY_EQUAL {
+                        size = DEFAULT_FONT_SIZE
+                    } else if alt && it.key >= glfw.KEY_1 && it.key <= glfw.KEY_9 {
+                        n := s64(it.key - glfw.KEY_1)
+                        if n < tabs.count && n != active {
+                            active = n
+                            nvim   = tabs[active]
+                            reset_view(nvim, &mouse)
+                            glfw.PostEmptyEvent()
+                        }
                     } else {
                         chord := bool(it.mods & (glfw.MOD_CONTROL | glfw.MOD_ALT))
                         name  := special_key_name(it.key)
@@ -122,6 +158,20 @@ main :: () {
                             nvim.send_key(it.mods, name)!
                         }
                     }
+
+                    if size != font_size {
+                        font_size = size
+                        extents   = glr.prepare_text(regular, font_size, "A")
+                        for _, tab := range tabs {
+                            tab.mutex.lock()
+                            defer tab.mutex.unlock()
+                            for _, grid := range &tab.grids {
+                                grid.ready = false
+                                grid.bg.count = 0
+                            }
+                        }
+                        glfw.PostEmptyEvent()
+                    }
                 }
 
             case glfw.Event_Char
@@ -137,62 +187,79 @@ main :: () {
                 nvim.mutex.lock()
                 defer nvim.mutex.unlock()
 
-                if nvim.grids.count != 0 {
+                mouse.x = f32(it.xpos)
+                mouse.y = f32(it.ypos) - mouse.top
+
+                if nvim.grids.count != 0 && mouse.button != "" {
                     if mouse.grid >= nvim.grids.count {
                         mouse.grid = 0
                     }
 
-                    mouse.x = f32(it.xpos)
-                    mouse.y = f32(it.ypos)
-
-                    if mouse.button != "" {
-                        row, col := nvim.mouse_cell(&mouse, mouse.grid, extents)
-                        if row != mouse.row || col != mouse.col {
-                            mouse.row = row
-                            mouse.col = col
-                            nvim.send_mouse(mouse.button, "drag", "", mouse.grid, row, col)!
-                        }
+                    row, col := nvim.mouse_cell(&mouse, mouse.grid, extents)
+                    if row != mouse.row || col != mouse.col {
+                        mouse.row = row
+                        mouse.col = col
+                        nvim.send_mouse(mouse.button, "drag", "", mouse.grid, row, col)!
                     }
                 }
 
             case glfw.Event_Mouse_Button
-                nvim.mutex.lock()
-                defer nvim.mutex.unlock()
+                button := ""
+                if it.button == glfw.MOUSE_BUTTON_LEFT   then button = "left"
+                if it.button == glfw.MOUSE_BUTTON_RIGHT  then button = "right"
+                if it.button == glfw.MOUSE_BUTTON_MIDDLE then button = "middle"
+                press := it.action == glfw.PRESS
 
-                if nvim.grids.count != 0 {
-                    if mouse.grid >= nvim.grids.count {
-                        mouse.grid = 0
+                if press && mouse.y < 0 {
+                    n := s64(mouse.x / tab_width(width, tabs.count))
+                    if n >= 0 && n < tabs.count {
+                        cx, cy := close_position(n, width, tabs.count, mouse.top)
+                        my     := mouse.y + mouse.top
+                        close  := mouse.x >= cx && mouse.x < cx + CLOSE_SIZE && my >= cy && my < cy + CLOSE_SIZE
+                        if button == "middle" || (button == "left" && close) {
+                            tabs[n].send_command("confirm qa")!
+                        } else if button == "left" {
+                            active = n
+                            nvim   = tabs[active]
+                            reset_view(nvim, &mouse)
+                            glfw.PostEmptyEvent()
+                        }
                     }
+                } else if mouse.y < 0 && mouse.button == "" {
+                    // Don't pass releases over the tab bar to Neovim
+                } else if button != "" {
+                    nvim.mutex.lock()
+                    defer nvim.mutex.unlock()
 
-                    button := ""
-                    if it.button == glfw.MOUSE_BUTTON_LEFT   then button = "left"
-                    if it.button == glfw.MOUSE_BUTTON_RIGHT  then button = "right"
-                    if it.button == glfw.MOUSE_BUTTON_MIDDLE then button = "middle"
+                    if nvim.grids.count != 0 {
+                        if mouse.grid >= nvim.grids.count {
+                            mouse.grid = 0
+                        }
 
-                    press := it.action == glfw.PRESS
-                    if button == "left" {
-                        if press && bool(it.mods & glfw.MOD_CONTROL) {
-                            url := nvim.url_at(&mouse, extents)
-                            if url != "" {
-                                nvim.open_url(url)
-                                mouse.swallow_release = true
-                            }
-                        } else if !press && mouse.swallow_release {
+                        url := ""
+                        if press && button == "left" && bool(it.mods & glfw.MOD_CONTROL) {
+                            url = nvim.url_at(&mouse, extents)
+                        }
+
+                        if url != "" {
+                            nvim.open_url(url)
+                            mouse.swallow_release = true
+                        } else if !press && button == "left" && mouse.swallow_release {
                             mouse.swallow_release = false
-                        }
-                    } else if button != "" {
-                        if press {
-                            mouse.grid = nvim.grid_at(s64(mouse.x / extents.x), s64(mouse.y / extents.y))
-                        }
+                        } else {
+                            if press {
+                                mouse.grid = nvim.grid_at(s64(mouse.x / extents.x), s64(mouse.y / extents.y))
+                            }
 
-                        row, col := nvim.mouse_cell(&mouse, mouse.grid, extents)
-                        mouse.row    = row
-                        mouse.col    = col
-                        mouse.button = if press then button else ""
+                            row, col := nvim.mouse_cell(&mouse, mouse.grid, extents)
+                            mouse.row    = row
+                            mouse.col    = col
+                            mouse.button = if press then button else ""
 
-                        action := if press then "press" else "release"
-                        buf: [4]u8
-                        nvim.send_mouse(button, action, mouse_mods(it.mods, buf), mouse.grid, row, col)!
+                            action := if press then "press" else "release"
+                            buf: [4]u8
+                            nvim.send_mouse(button, action, mouse_mods(it.mods, buf), mouse.grid, row, col)!
+                        }
                     }
                 }
 
@@ -233,12 +300,40 @@ main :: () {
                 }
 
             case glfw.Event_Window_Close
-                nvim.send_command("confirm qa")!
+                glfw.SetWindowShouldClose(window, false)
+                for _, tab := range tabs {
+                    tab.send_command("confirm qa")!
+                }
 
             case
             }
         }
 
+        bar    := s32(extents.y.ceil()) + 18
+        view_h := height - bar
+        cols   := s64((f32(width) / extents.x).floor())
+        rows   := s64((f32(view_h) / extents.y).floor())
+        mouse.top = f32(bar)
+
+        for _, tab := range tabs {
+            if tab.cols != cols || tab.rows != rows {
+                tab.cols = cols
+                tab.rows = rows
+                tab.send_ui_try_resize(cols, rows)!
+            }
+        }
+
+        if pending != null && pending.drawable {
+            for i, tab := range tabs {
+                if tab == pending {
+                    active = i
+                    reset_view(tab, &mouse)
+                }
+            }
+            pending = null
+        }
+
+        nvim = tabs[active]
         {
             nvim.mutex.lock()
             defer nvim.mutex.unlock()
@@ -259,7 +354,7 @@ main :: () {
                 order[j] = i
             }
 
-            glr.begin(width, height)
+            glr.begin(width, view_h)
             gl.Disable(gl.SCISSOR_TEST)
             glr.clear_background(rgba_to_vector4(nvim.default_bg))
             gl.Enable(gl.SCISSOR_TEST)
@@ -365,14 +460,14 @@ main :: () {
                 a   := grid.anim
 
                 limit := f32(nvim.grids[0].h - grid.y)
-                draw_layer(grid, &grid.text, grid.bg, grid.deco, 0, 0, min(top, limit), extents, width, height)
-                draw_layer(grid, &grid.text, grid.bg, grid.deco, 0, end, min(f32(grid.h), limit), extents, width, height)
-                draw_layer(grid, &grid.text, grid.bg, grid.deco, a, max(top, top + a), min(min(end, end + a), limit), extents, width, height)
+                draw_layer(grid, &grid.text, grid.bg, grid.deco, 0, 0, min(top, limit), extents, width, view_h)
+                draw_layer(grid, &grid.text, grid.bg, grid.deco, 0, end, min(f32(grid.h), limit), extents, width, view_h)
+                draw_layer(grid, &grid.text, grid.bg, grid.deco, a, max(top, top + a), min(min(end, end + a), limit), extents, width, view_h)
 
                 if a != 0 {
                     from := if a > 0 then top else max(top, end + a)
                     to   := if a > 0 then min(end, top + a) else end
-                    draw_layer(grid, &grid.old_text, grid.old_bg, grid.old_deco, a - grid.shift, from, min(to, limit), extents, width, height)
+                    draw_layer(grid, &grid.old_text, grid.old_bg, grid.old_deco, a - grid.shift, from, min(to, limit), extents, width, view_h)
                     animating = true
                 }
             }
@@ -462,7 +557,7 @@ main :: () {
 
                         glr.flush()
                         gl.Enable(gl.SCISSOR_TEST)
-                        gl.Scissor(s32(x), s32(f32(height) - y - h), s32(w), s32(h))
+                        gl.Scissor(s32(x), s32(f32(view_h) - y - h), s32(w), s32(h))
                         nvim.cursor_text.draw({run_x, text_y})
                         glr.flush()
                         gl.Disable(gl.SCISSOR_TEST)
@@ -470,8 +565,71 @@ main :: () {
                 }
             }
 
-            draw_overlay(&nvim, fonts, font_size, extents, width, height)
-            draw_popupmenu(&nvim, regular, font_size, extents, width, height)
+            draw_overlay(nvim, fonts, font_size, extents, width, view_h)
+            draw_popupmenu(nvim, regular, font_size, extents, width, view_h)
+            glr.end()
+        }
+
+        {
+            glr.begin(width, height)
+            fg := rgba_to_vector4(nvim.default_fg)
+            bg := rgba_to_vector4(nvim.default_bg)
+            w  := tab_width(width, tabs.count)
+
+            glr.use_color_shader()
+            draw_rect(0, 0, f32(width), f32(bar), mix(bg, {0, 0, 0, 1}, 0.3))
+
+            for i, tab := range tabs {
+                x     := f32(i) * w + TAB_GAP
+                tw    := w - TAB_GAP
+                top   := f32(5)
+                th    := f32(bar) - top
+                hover := mouse.y < 0 && mouse.x >= x && mouse.x < x + tw
+
+                glr.use_color_shader()
+                if i == active {
+                    draw_round(x, top, tw, th - 4, 8, bg)
+                } else if hover {
+                    draw_round(x, top, tw, th - 4, 8, mix(bg, fg, 0.08))
+                }
+
+                {
+                    tab.mutex.lock()
+                    defer tab.mutex.unlock()
+
+                    bar_text.clear()
+                    bar_text.push(ui, UI_FONT_SIZE, string(tab.title[..]), if i == active then fg else mix(bg, fg, 0.6))
+                }
+
+                text_w := bar_text.cursor.x
+                inner  := tw - 24 - CLOSE_SIZE - 4
+                tx     := x + 12 + max(((inner - text_w) / 2).floor(), 0)
+                ty     := top + ((th - ui_font_height) / 2).floor() - 1
+
+                glr.flush()
+                gl.Enable(gl.SCISSOR_TEST)
+                gl.Scissor(s32(x + 12), view_h, s32(max(inner, 0)), bar)
+                bar_text.draw({tx, ty})
+                glr.flush()
+                gl.Disable(gl.SCISSOR_TEST)
+
+                cx, cy := close_position(i, width, tabs.count, f32(bar))
+                cy     -= 1
+                my     := mouse.y + mouse.top
+                over   := mouse.x >= cx && mouse.x < cx + CLOSE_SIZE && my >= cy && my < cy + CLOSE_SIZE
+
+                glr.use_color_shader()
+                if over {
+                    draw_round(cx, cy, CLOSE_SIZE, CLOSE_SIZE, CLOSE_SIZE / 2, mix(bg, fg, 0.2))
+                }
+
+                color := if over then fg else mix(bg, fg, 0.6)
+                a     := f32(6)
+                b     := f32(CLOSE_SIZE) - 6
+
+                draw_line(cx + a, cy + a, cx + b, cy + b, 1.6, color)
+                draw_line(cx + b, cy + a, cx + a, cy + b, 1.6, color)
+            }
             glr.end()
         }
 
@@ -482,6 +640,15 @@ main :: () {
             glfw.WaitEvents()
         }
     }
+}
+
+CLOSE_SIZE :: 20
+
+close_position :: (i: s64, width: s32, count: s64, bar: f32) -> f32, f32 {
+    w := tab_width(width, count)
+    x := f32(i + 1) * w - CLOSE_SIZE - 8
+    y := 5 + ((bar - 5 - CLOSE_SIZE) / 2).floor()
+    return x, y
 }
 
 to_f32 :: inline (v: mp.Node) -> f32 {
@@ -497,6 +664,33 @@ append :: inline (buf: []u8, n: s64, s: string) -> s64 {
 
 rgba_to_vector4 :: inline (c: s64) -> math.Vector4 {
     return {f32((c >> 16) & 0xFF) / 0xFF, f32((c >> 8) & 0xFF) / 0xFF, f32(c & 0xFF) / 0xFF, 1}
+}
+
+draw_line :: (x0: f32, y0: f32, x1: f32, y1: f32, thickness: f32, color: math.Vector4) {
+    dx := x1 - x0
+    dy := y1 - y0
+    len := (dx * dx + dy * dy).sqrt()
+
+    nx := -dy / len
+    ny :=  dx / len
+
+    core  := (thickness - 1) / 2
+    outer := core + 1
+    clear := math.Vector4 {0, 0, 0, 0}
+
+    strip :: (x0: f32, y0: f32, x1: f32, y1: f32, nx: f32, ny: f32, a: f32, b: f32, ca: math.Vector4, cb: math.Vector4) {
+        glr.draw_quad(
+            {x0 + nx * a, y0 + ny * a, 0},
+            {x1 + nx * a, y1 + ny * a, 0},
+            {x1 + nx * b, y1 + ny * b, 0},
+            {x0 + nx * b, y0 + ny * b, 0},
+            ca, ca, cb, cb,
+        )
+    }
+
+    strip(x0, y0, x1, y1, nx, ny, -outer, -core, clear, color)
+    strip(x0, y0, x1, y1, nx, ny, -core, core, color, color)
+    strip(x0, y0, x1, y1, nx, ny, core, outer, color, clear)
 }
 
 draw_rect :: inline (x: f32, y: f32, w: f32, h: f32, color: math.Vector4) {
@@ -529,6 +723,13 @@ draw_layer :: (grid: &Grid, text: &glr.Text, bg: []math.Vector4, deco: []Decorat
         draw_rect(f32(grid.x) * cell.x + d.x, (f32(grid.y) + offset) * cell.y + d.y, d.w, d.h, d.color)
     }
     glr.flush()
+}
+
+TAB_MAX_WIDTH :: 260
+TAB_GAP       :: 4
+
+tab_width :: inline (width: s32, count: s64) -> f32 {
+    return min(f32(TAB_MAX_WIDTH), (f32(width - TAB_GAP) / f32(count)).floor())
 }
 
 RADIUS  :: 10
@@ -912,6 +1113,48 @@ special_key_name :: (key: s32) -> string {
     }
 
     return ""
+}
+
+open_tab :: (tabs: &[..]&Neovim, cols: s64, rows: s64, args: ...string) -> error {
+    tab := mem.clone(new_nvim(...args, smooth_scrolling = SMOOTH_SCROLLING)?)?
+    tab.cols = cols
+    tab.rows = rows
+
+    tab.send_ui_attach(cols, rows)?
+    // tab.send_command("set mousescroll=ver:1,hor:1 cmdheight=1 title titlestring=%t")?
+    tab.send_command("set cmdheight=1 title titlestring=%t")?
+    tab.send_command("autocmd VimEnter * set cmdheight=1")?
+
+    tab.thread = os.new_thread((arg: rawptr) {
+        nvim := &Neovim(arg)
+        arena: arena.Arena
+        defer arena.free()
+        for !nvim.process.stdout.eof() {
+            if err := nvim.handle_message(&arena); err != null && !nvim.process.stdout.eof() {
+                err!
+            }
+        }
+        nvim.quit = true
+        glfw.PostEmptyEvent()
+    }, rawptr(tab))?
+
+    tabs.push(tab)
+    return null
+}
+
+reset_view :: (tab: &Neovim, mouse: &Mouse) {
+    mouse.button = ""
+    mouse.grid   = 0
+
+    tab.mutex.lock()
+    defer tab.mutex.unlock()
+
+    for _, it := range &tab.grids {
+        it.anim         = 0
+        it.scroll_delta = 0
+        it.ready        = false
+        it.bg.count     = 0
+    }
 }
 
 os      :: #import "os"

@@ -1,6 +1,13 @@
 Neovim :: struct {
     process: os.Process
+    thread:  os.Thread
     mutex:   os.Mutex
+
+    has_content: bool
+    drawable:    bool
+
+    title:      strings.Builder
+    cols, rows: s64
 
     grids:      [..]Grid
     highlights: [..]Highlight
@@ -132,7 +139,8 @@ free :: (this: &Neovim) {
     this.modes.free()
     this.arena.free()
     this.urls.free()
-    mem.zero(this)
+    this.title.free()
+    mem.free(this)
 }
 
 send_ui_attach :: (this: &Neovim, width: s64, height: s64) -> error {
@@ -386,6 +394,8 @@ handle_message :: (this: &Neovim, allocator := default_allocator) -> error {
                         }
 
                     case "grid_line"
+                        this.has_content = true
+
                         grid   := &this.grids[s64(it[0].(u64)) - 1]
                         row    := s64(it[1].(u64))
                         row    := grid.cells[row * grid.w..(row + 1) * grid.w]
@@ -506,6 +516,10 @@ handle_message :: (this: &Neovim, allocator := default_allocator) -> error {
                         }
 
                     case "flush"
+                        if this.has_content {
+                            this.drawable = true
+                        }
+
                         for _, it := range &this.grids {
                             if it.dirty && it.z > 0 {
                                 this.layout_changed = true
@@ -611,6 +625,10 @@ handle_message :: (this: &Neovim, allocator := default_allocator) -> error {
 
                     case "popupmenu_hide"
                         this.pum_visible = false
+
+                    case "set_title"
+                        this.title.count = 0
+                        wprint(&this.title, "\{it[0].(string)}")
                     }
                 }
             }
@@ -714,6 +732,7 @@ clear_message :: inline (this: &Neovim) {
 
 Mouse :: struct {
     x, y:     f32
+    top:      f32
     button:   string
     grid:     s64
     row, col: s64

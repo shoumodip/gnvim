@@ -1,3 +1,6 @@
+UI_FONT_NAME :: "Roboto Medium"
+UI_FONT_SIZE :: 14
+
 DEFAULT_FONT_NAME :: "Iosevka Nerd Font"
 DEFAULT_FONT_SIZE :: 24
 

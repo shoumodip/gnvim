@@ -10,7 +10,8 @@ $ ./gnvim
 ```
 
 ## Font
-The default font is `Iosevka Nerd Font`. Change it in [`config.glos`](config.glos) if you want.
+The default fonts are `Iosevka Nerd Font` for the text, and `Roboto` for the
+UI. Change them in [`config.glos`](config.glos) if you want.
 
 ## Special Keybindings
 | Key | Description |
