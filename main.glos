@@ -825,7 +825,7 @@ draw_message :: (nvim: &Neovim, fonts: []&glr.Font, size: f32, origin: math.Vect
 draw_overlay :: (nvim: &Neovim, fonts: []&glr.Font, size: f32, cell: math.Vector2, width: s32, height: s32) {
     message := string(nvim.message[..])
     prompt  := string(nvim.prompt[..])
-    if !nvim.confirming && message == "" && prompt == "" {
+    if !nvim.confirming && message == "" && prompt == "" && nvim.showmode.count == 0 {
         return
     }
 
@@ -898,12 +898,19 @@ draw_overlay :: (nvim: &Neovim, fonts: []&glr.Font, size: f32, cell: math.Vector
         draw_rect(left - shift + caret, top, 2, cell.y, fg)
         glr.flush()
         gl.Disable(gl.SCISSOR_TEST)
-    } else {
+    } else if message != "" {
         screen_rows := if nvim.grids.count > 0 then nvim.grids[0].h else s64(f32(height) / cell.y)
         y := f32(screen_rows - lines) * cell.y
 
         draw_rect(0, y, f32(width), f32(height) - y, bg)
         draw_message(nvim, fonts, size, {0, y}, cell)
+        nvim.overlay.draw({0, y})
+    } else {
+        screen_rows := if nvim.grids.count > 0 then nvim.grids[0].h else s64(f32(height) / cell.y)
+        y := f32(screen_rows - 1) * cell.y
+
+        style, fg_color, _ := nvim.cell_style(nvim.showmode_id)
+        nvim.overlay.push(fonts[style], size, string(nvim.showmode[..]), rgba_to_vector4(fg_color))
         nvim.overlay.draw({0, y})
     }
 }
