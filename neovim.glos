@@ -42,6 +42,9 @@ Neovim :: struct {
     last_span:   s64
     carriage:    bool
 
+    id:          strings.Builder
+    last_id:     strings.Builder
+
     // Popup menu
     pum_visible: bool
     pum_items:   [..]Pum_Item
@@ -136,6 +139,8 @@ free :: (this: &Neovim) {
     this.message.free()
     this.command.free()
     this.prompt.free()
+    this.id.free()
+    this.last_id.free()
     this.overlay.free()
     this.spans.free()
     this.grids.free()
@@ -569,9 +574,17 @@ handle_message :: (this: &Neovim, allocator := default_allocator) -> error {
                             }
 
                             if !blank {
-                                if replace && !append {
-                                    this.message.count = this.last_start
-                                    this.spans.count   = this.last_span
+                                this.id.count = 0
+                                if it.count > 5 {
+                                    wprint(&this.id, it[5])
+                                }
+
+                                same := this.id.count != 0 && string(this.id[..]) == string(this.last_id[..])
+                                this.last_id.clear()
+                                wprint(&this.last_id, string(this.id[..]))
+
+                                if (replace || same) && !append {
+                                    this.truncate_message(this.last_start)
                                 }
 
                                 if !append {
@@ -775,6 +788,7 @@ add_chunks :: inline (sb: &strings.Builder, chunks: mp.Array) {
 }
 
 clear_message :: inline (this: &Neovim) {
+    this.last_id.count = 0
     this.message.count = 0
     this.spans.count   = 0
     this.carriage      = false
