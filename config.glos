@@ -1,11 +1,14 @@
-UI_FONT_NAME :: "Roboto Medium"
+UI_FONT      :: #embed "fonts/Roboto-Medium.ttf"
 UI_FONT_SIZE :: 14
 
-DEFAULT_FONT_NAME :: "Iosevka Nerd Font"
-DEFAULT_FONT_SIZE :: 24
+TEXT_REGULAR_FONT     :: #embed "fonts/JetBrainsMonoNerdFont-Regular.ttf"
+TEXT_BOLD_FONT        :: #embed "fonts/JetBrainsMonoNerdFont-Bold.ttf"
+TEXT_ITALIC_FONT      :: #embed "fonts/JetBrainsMonoNerdFont-Italic.ttf"
+TEXT_BOLD_ITALIC_FONT :: #embed "fonts/JetBrainsMonoNerdFont-BoldItalic.ttf"
+TEXT_FONT_SIZE        :: 19
 
-FALLBACK_FONTS :: [?]string {
-    "Noto Color Emoji"
+FALLBACK_FONTS :: [?][]u8 {
+    #embed "fonts/NotoColorEmoji.ttf"
 }
 
 SMOOTH_SCROLLING :: true

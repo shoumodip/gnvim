@@ -1,10 +1,4 @@
 main :: () {
-    if !bool(fc.Init()) {
-        eprintln("Error: Could not initialize FontConfig")
-        os.exit(1)
-    }
-    defer fc.Fini()
-
     width  := s32(800)
     height := s32(600)
     window := glfw.open_window(width, height, "GNvim", use_immediate_events = true, immediate_events_close_window_manually = true)
@@ -17,13 +11,14 @@ main :: () {
     defer glfw.DestroyCursor(hand)
 
     defer free_fonts()
-    regular     := load_font(DEFAULT_FONT_NAME, .REGULAR)!
-    bold        := load_font(DEFAULT_FONT_NAME, .BOLD)!
-    italic      := load_font(DEFAULT_FONT_NAME, .ITALIC)!
-    bold_italic := load_font(DEFAULT_FONT_NAME, .BOLD_ITALIC)!
-    ui          := load_font(UI_FONT_NAME, .REGULAR)!
+    regular     := load_font(TEXT_REGULAR_FONT)!
+    bold        := load_font(TEXT_BOLD_FONT)!
+    italic      := load_font(TEXT_ITALIC_FONT)!
+    bold_italic := load_font(TEXT_BOLD_ITALIC_FONT)!
+    ui          := load_font(UI_FONT)!
+
     for _, it := range FALLBACK_FONTS {
-        it := load_font(it, .REGULAR)!
+        it := load_font(it)!
         regular.add_fallback(it)
         bold.add_fallback(it)
         italic.add_fallback(it)
@@ -38,7 +33,7 @@ main :: () {
         Font_Style.BOLD_ITALIC = bold_italic,
     }
 
-    font_size      := f32(DEFAULT_FONT_SIZE)
+    font_size      := f32(TEXT_FONT_SIZE)
     extents        := glr.prepare_text(regular, font_size, "A")
     ui_font_height := glr.prepare_text(ui, UI_FONT_SIZE, "A").y
 
@@ -143,7 +138,7 @@ main :: () {
                     } else if ctrl && it.key == glfw.KEY_MINUS {
                         size = max(size - 1, 6)
                     } else if ctrl && it.key == glfw.KEY_EQUAL {
-                        size = DEFAULT_FONT_SIZE
+                        size = TEXT_FONT_SIZE
                     } else if alt && it.key >= glfw.KEY_1 && it.key <= glfw.KEY_9 {
                         n := s64(it.key - glfw.KEY_1)
                         if n < tabs.count && n != active {
@@ -995,53 +990,10 @@ Font_Style :: enum {
     BOLD_ITALIC
 }
 
-load_font :: (name: string, style: Font_Style) -> &glr.Font, error {
-    name := name.to_temp_cstring()?
-    defer temporary_allocator.rewind(rawptr(name))
-
-    pattern := fc.PatternCreate()
-    if pattern == null {
-        fc.Error.Could_Not_Find?
-    }
-    defer pattern.Destroy()
-
-    pattern.AddString("family", (&fc.Char8)(name))
-    pattern.AddInteger("slant", SLANTS[style])
-    pattern.AddInteger("weight", WEIGHTS[style])
-
-    config: &fc.Config
-    config.Substitute(pattern, .Pattern)
-    pattern.Substitute()
-
-    result := fc.Result.Match
-    match  := fc.FontMatch(null, pattern, &result)
-    if match == null {
-        fc.Error.Could_Not_Find?
-    }
-    defer match.Destroy()
-
-    file: &fc.Char8
-    if match.GetString("file", 0, &file) == .Match && file != null {
-        font := glr.load_font_from_file(string(file))?
-        fonts.push(font)
-        return font, null
-    }
-
-    return null, fc.Error.Could_Not_Find
-
-    SLANTS :: [?]s32 {
-        Font_Style.REGULAR     = fc.SLANT_ROMAN,
-        Font_Style.BOLD        = fc.SLANT_ROMAN,
-        Font_Style.ITALIC      = fc.SLANT_ITALIC,
-        Font_Style.BOLD_ITALIC = fc.SLANT_ITALIC,
-    }
-
-    WEIGHTS :: [?]s32 {
-        Font_Style.REGULAR     = fc.WEIGHT_REGULAR,
-        Font_Style.BOLD        = fc.WEIGHT_BOLD,
-        Font_Style.ITALIC      = fc.WEIGHT_REGULAR,
-        Font_Style.BOLD_ITALIC = fc.WEIGHT_BOLD,
-    }
+load_font :: inline (bytes: []u8) -> &glr.Font, error {
+    font := glr.load_font_from_memory(bytes)?
+    fonts.push(font)
+    return font, null
 }
 
 free_fonts :: () {
@@ -1195,5 +1147,3 @@ strings :: #import "strings"
 gl   :: #import "opengl"
 glr  :: #import "opengl/renderer"
 glfw :: #import "glfw"
-
-fc :: #import "fontconfig"
