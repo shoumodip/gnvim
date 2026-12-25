@@ -59,6 +59,9 @@ main :: () {
     sb: strings.Builder
     defer sb.free()
 
+    dir: strings.Builder
+    defer dir.free()
+
     mouse: Mouse
     last := glfw.GetTime()
     for {
@@ -118,7 +121,15 @@ main :: () {
                     size  := font_size
 
                     if (ctrl && shift && it.key == glfw.KEY_T) || (alt && it.key == glfw.KEY_ENTER) {
-                        open_tab(&tabs, nvim.cols, nvim.rows)!
+                        {
+                            nvim.mutex.lock()
+                            defer nvim.mutex.unlock()
+
+                            dir.count = 0
+                            dir.push(...nvim.cwd)
+                        }
+
+                        open_tab(&tabs, nvim.cols, nvim.rows, cwd = string(dir[..]))!
                         pending = tabs[tabs.count - 1]
                         glfw.PostEmptyEvent()
                     } else if ctrl && it.key == glfw.KEY_TAB {
@@ -1115,10 +1126,15 @@ special_key_name :: (key: s32) -> string {
     return ""
 }
 
-open_tab :: (tabs: &[..]&Neovim, cols: s64, rows: s64, args: ...string) -> error {
+open_tab :: (tabs: &[..]&Neovim, cols: s64, rows: s64, args: ...string, cwd := "") -> error {
     tab := mem.clone(new_nvim(...args, smooth_scrolling = SMOOTH_SCROLLING)?)?
     tab.cols = cols
     tab.rows = rows
+
+    if cwd != "" {
+        tab.set_current_dir(cwd)?
+        tab.cwd.push(...[]u8(cwd))
+    }
 
     tab.send_ui_attach(cols, rows)?
     tab.send_command("set cmdheight=1 title titlestring=%f")?

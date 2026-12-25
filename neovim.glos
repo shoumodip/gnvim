@@ -55,6 +55,8 @@ Neovim :: struct {
     pum_row:     s64
     pum_col:     s64
     pum_grid:    s64
+
+    cwd: strings.Builder
 }
 
 Pum_Item :: struct {
@@ -148,6 +150,7 @@ free :: (this: &Neovim) {
     this.arena.free()
     this.urls.free()
     this.title.free()
+    this.cwd.free()
     mem.free(this)
 }
 
@@ -691,6 +694,10 @@ handle_message :: (this: &Neovim, allocator := default_allocator) -> error {
                     case "set_title"
                         this.title.count = 0
                         wprint(&this.title, "\{it[0].(string)}")
+
+                    case "chdir"
+                        this.cwd.count = 0
+                        this.cwd.push(...[]u8(it[0].(string)))
                     }
                 }
             }
@@ -807,6 +814,21 @@ truncate_message :: (this: &Neovim, n: s64) {
 
     this.last_start = min(this.last_start, n)
     this.last_span  = min(this.last_span, this.spans.count)
+}
+
+set_current_dir :: (this: &Neovim, path: string) -> error {
+    w := this.process.stdin
+    mp.encode_array(w, 3)?
+    {
+        mp.encode_s64(w, 2)?
+        mp.encode_string(w, "nvim_set_current_dir")?
+
+        mp.encode_array(w, 1)?
+        {
+            mp.encode_string(w, path)?
+        }
+    }
+    return w.flush()
 }
 
 Mouse :: struct {
