@@ -152,6 +152,11 @@ main :: () {
                             reset_view(nvim, &mouse)
                             glfw.PostEmptyEvent()
                         }
+                    } else if ctrl && shift && it.key == glfw.KEY_V {
+                        text := glfw.GetClipboardString(window)
+                        if text != null {
+                            nvim.paste(string(text))!
+                        }
                     } else {
                         chord := bool(it.mods & (glfw.MOD_CONTROL | glfw.MOD_ALT))
                         name  := special_key_name(it.key)

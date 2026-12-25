@@ -831,6 +831,34 @@ set_current_dir :: (this: &Neovim, path: string) -> error {
     return w.flush()
 }
 
+paste :: (this: &Neovim, text: string) -> error {
+    {
+        this.mutex.lock()
+        defer this.mutex.unlock()
+
+        if !this.confirming {
+            this.clear_message()
+        }
+    }
+
+    w     := this.process.stdin
+    msgid := this.msgid; this.msgid += 1
+    mp.encode_array(w, 4)?
+    {
+        mp.encode_s64(w, 0)?
+        mp.encode_s64(w, msgid)?
+        mp.encode_string(w, "nvim_paste")?
+
+        mp.encode_array(w, 3)?
+        {
+            mp.encode_string(w, text)?
+            mp.encode_bool(w, true)?
+            mp.encode_s64(w, -1)?
+        }
+    }
+    return w.flush()
+}
+
 Mouse :: struct {
     x, y:     f32
     top:      f32
