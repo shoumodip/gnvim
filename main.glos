@@ -94,11 +94,11 @@ main :: () {
             case glfw.Event_Key
                 if it.action == glfw.PRESS || it.action == glfw.REPEAT {
                     if bool(it.mods & glfw.MOD_CONTROL) && bool(it.mods & glfw.MOD_SHIFT) && it.key == glfw.KEY_EQUAL {
-                        font_size += 2
+                        font_size += 1
                         extents    = glr.prepare_text(regular, font_size, "A")
                         nvim.send_ui_try_resize(s64((f32(width) / extents.x).floor()), s64((f32(height) / extents.y).floor()))!
                     } else if bool(it.mods & glfw.MOD_CONTROL) && it.key == glfw.KEY_MINUS {
-                        font_size -= 2
+                        font_size -= 1
                         extents    = glr.prepare_text(regular, font_size, "A")
                         nvim.send_ui_try_resize(s64((f32(width) / extents.x).floor()), s64((f32(height) / extents.y).floor()))!
                     } else if bool(it.mods & glfw.MOD_CONTROL) && it.key == glfw.KEY_EQUAL {
