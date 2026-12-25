@@ -8,7 +8,8 @@ TEXT_BOLD_ITALIC_FONT :: #embed "fonts/JetBrainsMonoNerdFont-BoldItalic.ttf"
 TEXT_FONT_SIZE        :: 19
 
 FALLBACK_FONTS :: [?][]u8 {
-    #embed "fonts/NotoColorEmoji.ttf"
+    #embed "fonts/NotoColorEmoji.ttf",
+    #embed "fonts/NotoSansSymbols2-Regular.ttf",
 }
 
 SMOOTH_SCROLLING :: true
