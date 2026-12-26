@@ -120,17 +120,7 @@ main :: () {
                     size  := font_size
 
                     if (ctrl && shift && it.key == glfw.KEY_T) || (alt && it.key == glfw.KEY_ENTER) {
-                        {
-                            nvim.mutex.lock()
-                            defer nvim.mutex.unlock()
-
-                            dir.count = 0
-                            dir.push(...nvim.cwd)
-                        }
-
-                        open_tab(&tabs, nvim.cols, nvim.rows, cwd = string(dir[..]))!
-                        pending = tabs[tabs.count - 1]
-                        glfw.PostEmptyEvent()
+                        pending = open_tab_from(&tabs, nvim, &dir)!
                     } else if ctrl && it.key == glfw.KEY_TAB {
                         step  := if shift then tabs.count - 1 else 1
                         active = (active + step) % tabs.count
@@ -226,6 +216,13 @@ main :: () {
                 press := it.action == glfw.PRESS
 
                 if press && mouse.y < 0 {
+                    px, py := plus_position(tabs, mouse.top)
+                    my     := mouse.y + mouse.top
+                    if button == "left" && mouse.x >= px && mouse.x < px + PLUS_SIZE && my >= py && my < py + PLUS_SIZE {
+                        pending = open_tab_from(&tabs, nvim, &dir)!
+                        continue
+                    }
+
                     for n, tab := range tabs {
                         if mouse.x < tab.tab_x || mouse.x >= tab.tab_x + tab.tab_w {
                             continue
@@ -713,6 +710,24 @@ main :: () {
                     draw_line(cx + b, cy + a, cx + a, cy + b, 1.6, color)
                 }
             }
+
+            {
+                px, py := plus_position(tabs, f32(bar))
+                my     := mouse.y + mouse.top
+                over   := mouse.x >= px && mouse.x < px + PLUS_SIZE && my >= py && my < py + PLUS_SIZE
+
+                glr.use_color_shader()
+                if over {
+                    draw_round(px, py, PLUS_SIZE, PLUS_SIZE, PLUS_SIZE / 2, mix(bg, fg, 0.15))
+                }
+
+                color := if over then fg else mix(bg, fg, 0.6)
+                cx := px + PLUS_SIZE / 2
+                cy := py + PLUS_SIZE / 2
+                draw_rect(cx - 6, cy - 1, 12, 2, color)
+                draw_rect(cx - 1, cy - 6, 2, 12, color)
+
+            }
             glr.end()
         }
 
@@ -813,8 +828,29 @@ draw_layer :: (grid: &Grid, text: &glr.Text, bg: []math.Vector4, deco: []Decorat
 TAB_MAX_WIDTH :: 260
 TAB_GAP       :: 4
 
+PLUS_SIZE :: 24
+
 tab_width :: inline (width: s32, count: s64) -> f32 {
-    return min(f32(TAB_MAX_WIDTH), (f32(width - TAB_GAP) / f32(count)).floor())
+    return min(f32(TAB_MAX_WIDTH), (f32(width - TAB_GAP - PLUS_SIZE - 12) / f32(count)).floor())
+}
+
+plus_position :: inline (tabs: []&Neovim, bar: f32) -> f32, f32 {
+    last := tabs[tabs.count - 1]
+    return last.tab_x + last.tab_w + 10, 5 + ((bar - 9 - PLUS_SIZE) / 2).floor()
+}
+
+open_tab_from :: (tabs: &[..]&Neovim, from: &Neovim, dir: &strings.Builder) -> &Neovim, error {
+    {
+        from.mutex.lock()
+        defer from.mutex.unlock()
+
+        dir.count = 0
+        dir.push(...from.cwd)
+    }
+
+    open_tab(tabs, from.cols, from.rows, cwd = string((*dir)[..]))?
+    glfw.PostEmptyEvent()
+    return tabs[tabs.count - 1], null
 }
 
 RADIUS  :: 10
