@@ -1321,6 +1321,11 @@ show_startup_error :: (window: &glfw.Window, message: string, font: &glr.Font, l
     bg := rgba_to_vector4(0x1E1E1E)
     fg := rgba_to_vector4(0xD4D4D4)
 
+    logo := glr.load_texture_from_memory(#embed "logo.png")!
+    defer logo.free()
+
+    first := true
+
     for !glfw.WindowShouldClose(window) {
         for _, it := range glfw.immediate_events {
             if it == {
@@ -1335,22 +1340,36 @@ show_startup_error :: (window: &glfw.Window, message: string, font: &glr.Font, l
             }
         }
 
+        w := f32(width)
+        h := f32(height)
+
         glr.begin(width, height)
         gl.Disable(gl.SCISSOR_TEST)
         glr.clear_background(bg)
         gl.Enable(gl.BLEND)
         gl.BlendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
 
-        animating, _ := draw_notifications(&ring, &text, font, line_h, width, height, 0, bg, fg)
-        glr.end()
+        if first {
+            first = false
+        } else {
+            glr.use_texture_shader(logo)
+            glr.draw_quad(
+                {(w - f32(logo.w)) / 2, (h - f32(logo.h)) / 2},
+                {(w + f32(logo.w)) / 2, (h - f32(logo.h)) / 2},
+                {(w + f32(logo.w)) / 2, (h + f32(logo.h)) / 2},
+                {(w - f32(logo.w)) / 2, (h + f32(logo.h)) / 2},
+                1
+            )
+        }
 
-        // Stop it from expiring, without restarting the slide-in
-        item := &ring.items[ring.head]
-        item.created = max(item.created, glfw.GetTime() - 2 * NOTIFY_SLIDE)
+        animating, wait := draw_notifications(&ring, &text, font, line_h, width, height, 0, bg, fg)
+        glr.end()
 
         glfw.SwapBuffers(window)
         if animating {
             glfw.PollEvents()
+        } else if wait > 0 {
+            glfw.WaitEventsTimeout(wait)
         } else {
             glfw.WaitEvents()
         }
