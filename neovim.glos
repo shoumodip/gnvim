@@ -65,6 +65,8 @@ Neovim :: struct {
 
     tab_x, tab_w: f32
     placed:       bool
+
+    notifications: Notifications
 }
 
 Pum_Item :: struct {
@@ -302,7 +304,7 @@ handle_message :: (this: &Neovim, allocator := default_allocator) -> error {
         }
 
     case 2
-        if root[1].(string) == "redraw" {
+        if cmd := root[1].(string); cmd == "redraw" {
             this.mutex.lock()
             defer this.mutex.unlock()
 
@@ -747,6 +749,9 @@ handle_message :: (this: &Neovim, allocator := default_allocator) -> error {
                     }
                 }
             }
+        } else if cmd == "gnvim_notify" {
+            params := root[2].(mp.Array)
+            this.notifications.push(params[0].(string), s64(to_f32(params[1])))
         }
     }
 

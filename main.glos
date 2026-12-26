@@ -46,7 +46,14 @@ main :: () {
     bar_text: glr.Text
     defer bar_text.free()
 
-    open_tab(&tabs, s64((f32(width) / extents.x).floor()), s64((f32(height) / extents.y).floor()), ...os.args[1..])!
+    if err := open_tab(&tabs, s64((f32(width) / extents.x).floor()), s64((f32(height) / extents.y).floor()), ...os.args[1..]); err != null {
+        message: strings.Builder
+        defer message.free()
+
+        wprint(&message, "Could not start Neovim: \{err}")
+        show_startup_error(window, string(message[..]), ui, ui_font_height, width, height)
+        return
+    }
 
     sb: strings.Builder
     defer sb.free()
@@ -57,13 +64,19 @@ main :: () {
     ghosts: [..]Ghost
     defer ghosts.free()
 
+    notify_text: glr.Text
+    defer notify_text.free()
+
     mouse: Mouse
     last := glfw.GetTime()
     for {
         now := glfw.GetTime()
         dt  := f32(min(now - last, 1.0 / 30))
         last = now
+
         animating := false
+        wait      := f64(0)
+        died      := false
 
         i := 0
         for i < tabs.count {
@@ -80,7 +93,9 @@ main :: () {
 
             ghosts.push({tab.tab_x, tab.tab_w, tab.title})
             mem.zero(&tab.title)
-
+            if !tab.drawable {
+                died = true
+            }
             tab.free()
             tabs.remove(i)
 
@@ -94,7 +109,14 @@ main :: () {
         }
 
         if tabs.count == 0 {
+            if died {
+                show_startup_error(window, "Neovim exited during startup", ui, ui_font_height, width, height)
+            }
             break
+        }
+
+        if died {
+            tabs[active].notifications.push("Could not open tab: Neovim exited during startup", 4)
         }
 
         for i, tab := range tabs {
@@ -120,7 +142,7 @@ main :: () {
                     size  := font_size
 
                     if (ctrl && shift && it.key == glfw.KEY_T) || (alt && it.key == glfw.KEY_ENTER) {
-                        pending = open_tab_from(&tabs, nvim, &dir)!
+                        pending = open_tab_from(&tabs, nvim, &dir)
                     } else if ctrl && it.key == glfw.KEY_TAB {
                         step  := if shift then tabs.count - 1 else 1
                         active = (active + step) % tabs.count
@@ -219,7 +241,7 @@ main :: () {
                     px, py := plus_position(tabs, mouse.top)
                     my     := mouse.y + mouse.top
                     if button == "left" && mouse.x >= px && mouse.x < px + PLUS_SIZE && my >= py && my < py + PLUS_SIZE {
-                        pending = open_tab_from(&tabs, nvim, &dir)!
+                        pending = open_tab_from(&tabs, nvim, &dir)
                         continue
                     }
 
@@ -669,6 +691,25 @@ main :: () {
                     draw_round(x, top, tw, th - 4, 8, mix(bg, fg, 0.08))
                 }
 
+                if tab != selected {
+                    level, arrived := tab.notifications.unread()
+                    if level != 0 {
+                        accent := level_color(level)
+                        age    := glfw.GetTime() - arrived
+                        if age < 3 {
+                            p := f32(age * 1.5)
+                            p -= p.floor()
+                            pulse := 1 - (2 * p - 1).abs()
+                            draw_round(x, top, tw, th - 4, 8, mix(bg, accent, 0.05 + 0.3 * pulse))
+                            animating = true
+                        }
+
+                        if tw > 16 {
+                            draw_round(x + 4, top + (th / 2).floor() - 5, 6, 6, 3, accent)
+                        }
+                    }
+                }
+
                 {
                     tab.mutex.lock()
                     defer tab.mutex.unlock()
@@ -728,12 +769,21 @@ main :: () {
                 draw_rect(cx - 1, cy - 6, 2, 12, color)
 
             }
+
+            busy, next := draw_notifications(&nvim.notifications, &notify_text, ui, ui_font_height, width, height, f32(bar), bg, fg)
+            if busy {
+                animating = true
+            }
+            wait = next
+
             glr.end()
         }
 
         glfw.SwapBuffers(window)
         if animating {
             glfw.PollEvents()
+        } else if wait > 0 {
+            glfw.WaitEventsTimeout(wait)
         } else {
             glfw.WaitEvents()
         }
@@ -837,20 +887,6 @@ tab_width :: inline (width: s32, count: s64) -> f32 {
 plus_position :: inline (tabs: []&Neovim, bar: f32) -> f32, f32 {
     last := tabs[tabs.count - 1]
     return last.tab_x + last.tab_w + 10, 5 + ((bar - 9 - PLUS_SIZE) / 2).floor()
-}
-
-open_tab_from :: (tabs: &[..]&Neovim, from: &Neovim, dir: &strings.Builder) -> &Neovim, error {
-    {
-        from.mutex.lock()
-        defer from.mutex.unlock()
-
-        dir.count = 0
-        dir.push(...from.cwd)
-    }
-
-    open_tab(tabs, from.cols, from.rows, cwd = string((*dir)[..]))?
-    glfw.PostEmptyEvent()
-    return tabs[tabs.count - 1], null
 }
 
 RADIUS  :: 10
@@ -1217,6 +1253,7 @@ open_tab :: (tabs: &[..]&Neovim, cols: s64, rows: s64, args: ...string, cwd := "
     tab.send_ui_attach(cols, rows)?
     tab.send_command("set cmdheight=1 title titlestring=%f")?
     tab.send_command("autocmd VimEnter * set cmdheight=1")?
+    tab.send_command("autocmd VimEnter * lua vim.notify = function(m, l) vim.rpcnotify(0, 'gnvim_notify', tostring(m), l or 2) end")?
 
     tab.thread = os.new_thread((arg: rawptr) {
         nvim := &Neovim(arg)
@@ -1235,6 +1272,29 @@ open_tab :: (tabs: &[..]&Neovim, cols: s64, rows: s64, args: ...string, cwd := "
     return null
 }
 
+// Open a tab in the same directory as `from`. Returns null on failure
+open_tab_from :: (tabs: &[..]&Neovim, from: &Neovim, dir: &strings.Builder) -> &Neovim {
+    {
+        from.mutex.lock()
+        defer from.mutex.unlock()
+
+        dir.count = 0
+        dir.push(...from.cwd)
+    }
+
+    if err := open_tab(tabs, from.cols, from.rows, cwd = string((*dir)[..])); err != null {
+        message: strings.Builder
+        defer message.free()
+
+        wprint(&message, "Could not open tab: \{err}")
+        from.notifications.push(string(message[..]), 4)
+        return null
+    }
+
+    glfw.PostEmptyEvent()
+    return (*tabs)[tabs.count - 1]
+}
+
 reset_view :: (tab: &Neovim, mouse: &Mouse) {
     mouse.button = ""
     mouse.grid   = 0
@@ -1247,6 +1307,53 @@ reset_view :: (tab: &Neovim, mouse: &Mouse) {
         it.scroll_delta = 0
         it.ready        = false
         it.bg.count     = 0
+    }
+}
+
+// Blank window with a popup that stays until the window is closed
+show_startup_error :: (window: &glfw.Window, message: string, font: &glr.Font, line_h: f32, width: s32, height: s32) {
+    ring: Notifications
+    ring.push(message, 4)
+
+    text: glr.Text
+    defer text.free()
+
+    bg := rgba_to_vector4(0x1E1E1E)
+    fg := rgba_to_vector4(0xD4D4D4)
+
+    for !glfw.WindowShouldClose(window) {
+        for _, it := range glfw.immediate_events {
+            if it == {
+            case glfw.Event_Window_Size
+                width  = it.width
+                height = it.height
+
+            case glfw.Event_Window_Close
+                return
+
+            case
+            }
+        }
+
+        glr.begin(width, height)
+        gl.Disable(gl.SCISSOR_TEST)
+        glr.clear_background(bg)
+        gl.Enable(gl.BLEND)
+        gl.BlendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+
+        animating, _ := draw_notifications(&ring, &text, font, line_h, width, height, 0, bg, fg)
+        glr.end()
+
+        // Stop it from expiring, without restarting the slide-in
+        item := &ring.items[ring.head]
+        item.created = max(item.created, glfw.GetTime() - 2 * NOTIFY_SLIDE)
+
+        glfw.SwapBuffers(window)
+        if animating {
+            glfw.PollEvents()
+        } else {
+            glfw.WaitEvents()
+        }
     }
 }
 

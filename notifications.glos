@@ -1,0 +1,149 @@
+NOTIFY_MAX     :: 5
+NOTIFY_SECONDS :: 4.0
+NOTIFY_SLIDE   :: 0.2
+NOTIFY_WIDTH   :: 360
+
+Notification :: struct {
+    text:    [256]u8
+    count:   s64
+    level:   s64
+    arrived: f64
+    created: f64
+}
+
+Notifications :: struct {
+    mutex:       os.Mutex
+    items:       [NOTIFY_MAX]Notification
+    head, count: s64
+}
+
+push :: (this: &Notifications, message: string, level: s64) {
+    {
+        this.mutex.lock()
+        defer this.mutex.unlock()
+
+        slot := (this.head + this.count) % NOTIFY_MAX
+        if this.count == NOTIFY_MAX {
+            this.head = (this.head + 1) % NOTIFY_MAX
+        } else {
+            this.count += 1
+        }
+
+        item := &this.items[slot]
+        n    := min(message.count, item.text.count)
+        if n < message.count {
+            for n > 0 && (message[n] & 0xC0) == 0x80 {
+                n -= 1
+            }
+        }
+
+        mem.copy(item.text.data, message.data, n)
+        item.count   = n
+        item.level   = level
+        item.arrived = glfw.GetTime()
+        item.created = 0
+    }
+    glfw.PostEmptyEvent()
+}
+
+unread :: (this: &Notifications) -> s64, f64 {
+    this.mutex.lock()
+    defer this.mutex.unlock()
+
+    level   := 0
+    arrived := f64(0)
+    for i := range this.count {
+        item := &this.items[(this.head + i) % NOTIFY_MAX]
+        if item.created == 0 {
+            level   = max(level, item.level)
+            arrived = max(arrived, item.arrived)
+        }
+    }
+    return level, arrived
+}
+
+level_color :: inline (level: s64) -> math.Vector4 {
+    return rgba_to_vector4(if level >= 4 then 0xE06C75 else if level == 3 then 0xE5C07B else 0x61AFEF)
+}
+
+// Returns whether it's animating, and how long until the next slide-out
+draw_notifications :: (ring: &Notifications, text: &glr.Text, font: &glr.Font, line_h: f32, width: s32, height: s32, top: f32, bg: math.Vector4, fg: math.Vector4) -> bool, f64 {
+    ring.mutex.lock()
+    defer ring.mutex.unlock()
+
+    now := glfw.GetTime()
+
+    // Timers start when a notification is first seen
+    for i := range ring.count {
+        item := &ring.items[(ring.head + i) % NOTIFY_MAX]
+        if item.created == 0 {
+            item.created = now
+        }
+    }
+
+    // Drop expired ones
+    for ring.count > 0 && now - ring.items[ring.head].created >= NOTIFY_SECONDS {
+        ring.head   = (ring.head + 1) % NOTIFY_MAX
+        ring.count -= 1
+    }
+
+    animating := false
+    wait      := f64(0)
+    y         := top + 12
+
+    for i := range ring.count {
+        item    := &ring.items[(ring.head + i) % NOTIFY_MAX]
+        message := string(item.text[..item.count])
+
+        lines := 1
+        for j := range message.count {
+            if message[j] == '\n' {
+                lines += 1
+            }
+        }
+
+        age  := now - item.created
+        left := NOTIFY_SECONDS - age
+        t    := f32(max(min(min(age, left) / NOTIFY_SLIDE, 1), 0))
+        if t < 1 {
+            animating = true
+        } else if wait == 0 || left - NOTIFY_SLIDE < wait {
+            wait = left - NOTIFY_SLIDE
+        }
+
+        w := f32(NOTIFY_WIDTH)
+        h := f32(lines) * line_h + 2 * PADDING
+        x := f32(width) - (w + 12) * (1 - (1 - t) * (1 - t))
+
+        glr.use_color_shader()
+        draw_panel(x, y, w, h, bg, fg)
+        draw_round(x + 8, y + 8, 4, h - 16, 2, level_color(item.level))
+
+        text.clear()
+        line  := 0
+        first := 0
+        for j := range message.count + 1 {
+            if j < message.count && message[j] != '\n' {
+                continue
+            }
+
+            if j > first {
+                text.cursor = {0, f32(line) * line_h}
+                text.push(font, UI_FONT_SIZE, message[first..j], fg)
+            }
+            line += 1
+            first = j + 1
+        }
+
+        glr.flush()
+        gl.Enable(gl.SCISSOR_TEST)
+        gl.Scissor(s32(x), s32(f32(height) - y - h), s32(w - PADDING), s32(h))
+        text.draw({x + 22, y + PADDING})
+        glr.flush()
+        gl.Disable(gl.SCISSOR_TEST)
+
+        y += h + 8
+    }
+
+    return animating, wait
+}
