@@ -10,8 +10,10 @@ $ ./gnvim
 ```
 
 ## Special Keybindings
-| Key | Description |
-| --- | ----------- |
-| <kbd>C-+</kbd> | Increase the font size |
-| <kbd>C--</kbd> | Decrease the font size |
-| <kbd>C-=</kbd> | Reset the font size to the default |
+| Key                     | Description                        |
+| ----------------------- | ---------------------------------- |
+| <kbd>Ctrl-+</kbd>       | Increase the font size             |
+| <kbd>Ctrl--</kbd>       | Decrease the font size             |
+| <kbd>Ctrl-=</kbd>       | Reset the font size to the default |
+| <kbd>Ctrl-Shift-T</kbd> | Open a new tab                     |
+| <kbd>Alt-Enter</kbd>    | Open a new tab                     |
