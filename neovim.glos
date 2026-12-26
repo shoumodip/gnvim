@@ -62,6 +62,9 @@ Neovim :: struct {
     showmode_id: s64
 
     order: [..]s64
+
+    tab_x, tab_w: f32
+    placed:       bool
 }
 
 Pum_Item :: struct {

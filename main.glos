@@ -54,6 +54,9 @@ main :: () {
     dir: strings.Builder
     defer dir.free()
 
+    ghosts: [..]Ghost
+    defer ghosts.free()
+
     mouse: Mouse
     last := glfw.GetTime()
     for {
@@ -74,6 +77,10 @@ main :: () {
             if tab == pending {
                 pending = null
             }
+
+            ghosts.push({tab.tab_x, tab.tab_w, tab.title})
+            mem.zero(&tab.title)
+
             tab.free()
             tabs.remove(i)
 
@@ -219,19 +226,24 @@ main :: () {
                 press := it.action == glfw.PRESS
 
                 if press && mouse.y < 0 {
-                    n := s64(mouse.x / tab_width(width, tabs.count))
-                    if n >= 0 && n < tabs.count {
-                        cx, cy := close_position(n, width, tabs.count, mouse.top)
+                    for n, tab := range tabs {
+                        if mouse.x < tab.tab_x || mouse.x >= tab.tab_x + tab.tab_w {
+                            continue
+                        }
+
+                        cx, cy := close_position(tab.tab_x, tab.tab_w, mouse.top)
                         my     := mouse.y + mouse.top
                         close  := mouse.x >= cx && mouse.x < cx + CLOSE_SIZE && my >= cy && my < cy + CLOSE_SIZE
+
                         if button == "middle" || (button == "left" && close) {
-                            tabs[n].send_command("confirm qa")!
+                            tab.send_command("confirm qa")!
                         } else if button == "left" {
                             active = n
                             nvim   = tabs[active]
                             reset_view(nvim, &mouse)
                             glfw.PostEmptyEvent()
                         }
+                        break
                     }
                 } else if mouse.y < 0 && mouse.button == "" {
                     // Don't pass releases over the tab bar to Neovim
@@ -339,6 +351,51 @@ main :: () {
                 }
             }
             pending = null
+        }
+
+        // Tab open/close animation
+        {
+            k := 1 - (-18 * dt).exp()
+            w := tab_width(width, tabs.count)
+
+            for i, tab := range tabs {
+                target_x := f32(i) * w + TAB_GAP
+                target_w := w - TAB_GAP
+
+                if !tab.placed {
+                    tab.placed = true
+                    tab.tab_x  = target_x
+                    tab.tab_w  = target_w
+                    if i > 0 {
+                        tab.tab_x = tabs[i - 1].tab_x + tabs[i - 1].tab_w + TAB_GAP
+                        tab.tab_w = 0
+                    }
+                }
+
+                tab.tab_x += (target_x - tab.tab_x) * k
+                tab.tab_w += (target_w - tab.tab_w) * k
+
+                dx := target_x - tab.tab_x
+                dw := target_w - tab.tab_w
+                if dx > -0.5 && dx < 0.5 && dw > -0.5 && dw < 0.5 {
+                    tab.tab_x = target_x
+                    tab.tab_w = target_w
+                } else {
+                    animating = true
+                }
+            }
+
+            g := 0
+            for g < ghosts.count {
+                ghosts[g].w -= ghosts[g].w * k
+                if ghosts[g].w < 1 {
+                    ghosts[g].title.free()
+                    ghosts.remove(g)
+                } else {
+                    animating = true
+                    g += 1
+                }
+            }
         }
 
         nvim = tabs[active]
@@ -587,20 +644,29 @@ main :: () {
             glr.begin(width, height)
             fg := rgba_to_vector4(nvim.default_fg)
             bg := rgba_to_vector4(nvim.default_bg)
-            w  := tab_width(width, tabs.count)
 
             glr.use_color_shader()
             draw_rect(0, 0, f32(width), f32(bar), mix(bg, {0, 0, 0, 1}, 0.3))
 
+            top := f32(5)
+            th  := f32(bar) - top
+
+            for _, ghost := range ghosts {
+                draw_round(ghost.x, top, ghost.w, th - 4, 8, mix(bg, fg, 0.08))
+            }
+
+            selected := tabs[active]
+            if pending != null {
+                selected = pending
+            }
+
             for i, tab := range tabs {
-                x     := f32(i) * w + TAB_GAP
-                tw    := w - TAB_GAP
-                top   := f32(5)
-                th    := f32(bar) - top
+                x     := tab.tab_x
+                tw    := tab.tab_w
                 hover := mouse.y < 0 && mouse.x >= x && mouse.x < x + tw
 
                 glr.use_color_shader()
-                if i == active {
+                if tab == selected {
                     draw_round(x, top, tw, th - 4, 8, bg)
                 } else if hover {
                     draw_round(x, top, tw, th - 4, 8, mix(bg, fg, 0.08))
@@ -611,37 +677,41 @@ main :: () {
                     defer tab.mutex.unlock()
 
                     bar_text.clear()
-                    bar_text.push(ui, UI_FONT_SIZE, string(tab.title[..]), if i == active then fg else mix(bg, fg, 0.6))
+                    bar_text.push(ui, UI_FONT_SIZE, string(tab.title[..]), if tab == selected then fg else mix(bg, fg, 0.6))
                 }
 
                 text_w := bar_text.cursor.x
                 inner  := tw - 24 - CLOSE_SIZE - 4
-                tx     := x + 12 + max(((inner - text_w) / 2).floor(), 0)
-                ty     := top + ((th - ui_font_height) / 2).floor() - 1
+                if inner > 0 {
+                    tx := x + 12 + max(((inner - text_w) / 2).floor(), 0)
+                    ty := top + ((th - ui_font_height) / 2).floor() - 2
 
-                glr.flush()
-                gl.Enable(gl.SCISSOR_TEST)
-                gl.Scissor(s32(x + 12), view_h, s32(max(inner, 0)), bar)
-                bar_text.draw({tx, ty})
-                glr.flush()
-                gl.Disable(gl.SCISSOR_TEST)
-
-                cx, cy := close_position(i, width, tabs.count, f32(bar))
-                cy     -= 1
-                my     := mouse.y + mouse.top
-                over   := mouse.x >= cx && mouse.x < cx + CLOSE_SIZE && my >= cy && my < cy + CLOSE_SIZE
-
-                glr.use_color_shader()
-                if over {
-                    draw_round(cx, cy, CLOSE_SIZE, CLOSE_SIZE, CLOSE_SIZE / 2, mix(bg, fg, 0.2))
+                    glr.flush()
+                    gl.Enable(gl.SCISSOR_TEST)
+                    gl.Scissor(s32(x + 12), view_h, s32(inner), bar)
+                    bar_text.draw({tx, ty})
+                    glr.flush()
+                    gl.Disable(gl.SCISSOR_TEST)
                 }
 
-                color := if over then fg else mix(bg, fg, 0.6)
-                a     := f32(6)
-                b     := f32(CLOSE_SIZE) - 6
+                if tw > CLOSE_SIZE + 16 {
+                    cx, cy := close_position(x, tw, f32(bar))
+                    cy     -= 2
+                    my     := mouse.y + mouse.top
+                    over   := mouse.x >= cx && mouse.x < cx + CLOSE_SIZE && my >= cy && my < cy + CLOSE_SIZE
 
-                draw_line(cx + a, cy + a, cx + b, cy + b, 1.6, color)
-                draw_line(cx + b, cy + a, cx + a, cy + b, 1.6, color)
+                    glr.use_color_shader()
+                    if over {
+                        draw_round(cx, cy, CLOSE_SIZE, CLOSE_SIZE, CLOSE_SIZE / 2, mix(bg, fg, 0.2))
+                    }
+
+                    color := if over then fg else mix(bg, fg, 0.6)
+                    a     := f32(6)
+                    b     := f32(CLOSE_SIZE) - 6
+
+                    draw_line(cx + a, cy + a, cx + b, cy + b, 1.6, color)
+                    draw_line(cx + b, cy + a, cx + a, cy + b, 1.6, color)
+                }
             }
             glr.end()
         }
@@ -655,13 +725,15 @@ main :: () {
     }
 }
 
+Ghost :: struct {
+    x, w:  f32
+    title: strings.Builder
+}
+
 CLOSE_SIZE :: 20
 
-close_position :: (i: s64, width: s32, count: s64, bar: f32) -> f32, f32 {
-    w := tab_width(width, count)
-    x := f32(i + 1) * w - CLOSE_SIZE - 8
-    y := 5 + ((bar - 5 - CLOSE_SIZE) / 2).floor()
-    return x, y
+close_position :: inline (x: f32, w: f32, bar: f32) -> f32, f32 {
+    return x + w - CLOSE_SIZE - 8, 5 + ((bar - 5 - CLOSE_SIZE) / 2).floor()
 }
 
 to_f32 :: inline (v: mp.Node) -> f32 {
