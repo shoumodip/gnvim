@@ -152,6 +152,10 @@ free :: (this: &Neovim) {
     this.cwd.free()
     this.showmode.free()
     this.order.free()
+    this.cursor_text.free()
+    this.pum_items.free()
+    this.pum_arena.free()
+    this.pum_text.free()
     mem.free(this)
 }
 
@@ -310,8 +314,16 @@ handle_message :: (this: &Neovim, allocator := default_allocator) -> error {
                         id    := s64(it[0].(u64))
                         props := it[1].(mp.Map)
 
+                        old_count := this.highlights.count
                         this.highlights.reserve(id + 1)
                         this.highlights.count = max(this.highlights.count, id + 1)
+                        for i := range old_count..this.highlights.count {
+                            gap := &this.highlights[i]
+                            mem.zero(gap)
+                            gap.fg = -1
+                            gap.bg = -1
+                            gap.sp = -1
+                        }
 
                         hl := &this.highlights[id]
                         mem.zero(hl)
@@ -358,11 +370,15 @@ handle_message :: (this: &Neovim, allocator := default_allocator) -> error {
                         this.default_sp = s64(it[2].(u64))
 
                     case "grid_resize"
-                        grid   := s64(it[0].(u64)) - 1
-                        width  := s64(it[1].(u64))
-                        height := s64(it[2].(u64))
+                        grid      := s64(it[0].(u64)) - 1
+                        width     := s64(it[1].(u64))
+                        height    := s64(it[2].(u64))
+                        old_count := this.grids.count
                         this.grids.reserve(grid + 1)
                         this.grids.count = max(this.grids.count, grid + 1)
+                        for i := range old_count..this.grids.count {
+                            mem.zero(&this.grids[i])
+                        }
 
                         grid   := &this.grids[grid]
                         old_w  := grid.w
@@ -827,6 +843,8 @@ clear_message :: inline (this: &Neovim) {
     this.message.count = 0
     this.spans.count   = 0
     this.carriage      = false
+    this.last_start    = 0
+    this.last_span     = 0
 }
 
 truncate_message :: (this: &Neovim, n: s64) {

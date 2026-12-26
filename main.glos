@@ -883,7 +883,7 @@ draw_overlay :: (nvim: &Neovim, fonts: []&glr.Font, size: f32, cell: math.Vector
             nvim.overlay.push(regular, size, command, fg)
         }
 
-        before := if nvim.command_pos > 0 then glr.prepare_text(regular, size, command[..nvim.command_pos]).x else 0
+        before := if nvim.command_pos > 0 then glr.prepare_text(regular, size, command[..min(nvim.command_pos, command.count)]).x else 0
         caret  := start + before
         shift  := max(caret + 2 - inner, 0)
 
@@ -933,6 +933,10 @@ draw_popupmenu :: (nvim: &Neovim, font: &glr.Font, size: f32, cell: math.Vector2
     row_h := (cell.y * 1.35).floor()
     h     := f32(rows) * row_h + PADDING
     x, y, w: f32
+
+    if nvim.pum_grid < -1 || nvim.pum_grid >= nvim.grids.count {
+        return
+    }
 
     if nvim.pum_grid == -1 {
         w = (f32(width) * UI_CMDLINE_WIDTH).floor()
