@@ -927,33 +927,9 @@ draw_layer :: (grid: &Grid, text: &glr.Text, bg: []math.Vector4, deco: []Decorat
 
     glr.use_color_shader()
     for _, d := range deco {
-        x := f32(grid.x) * cell.x + d.x
-        y := (f32(grid.y) + offset) * cell.y + d.y
-
-        if d.curly {
-            draw_curl(x, y, d, max(f32(1), (cell.y / 18).floor()))
-        } else {
-            draw_rect(x, y, d.w, d.h, d.color)
-        }
+        draw_rect(f32(grid.x) * cell.x + d.x, (f32(grid.y) + offset) * cell.y + d.y, d.w, d.h, d.color)
     }
     glr.flush()
-}
-
-draw_curl :: (x: f32, y: f32, d: Decoration, thickness: f32) {
-    amplitude := d.h / 2
-    steps     := max(8, s64(d.w / 2))
-
-    prev_x := x
-    prev_y := y + amplitude
-    for i := range 1..steps + 1 {
-        t      := f32(i) / f32(steps)
-        next_x := x + d.w * t
-        next_y := y + amplitude - amplitude * (t * 2 * math.PI).sin()
-
-        draw_line(prev_x, prev_y, next_x, next_y, thickness, d.color)
-        prev_x = next_x
-        prev_y = next_y
-    }
 }
 
 TAB_MAX_WIDTH :: 260
