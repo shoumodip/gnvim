@@ -797,7 +797,7 @@ handle_message :: (this: &Neovim, allocator := default_allocator) -> error {
 
         case "gnvim_images"
             params := root[2].(mp.Array)
-            this.set_images(params[0].(mp.Array))
+            set_images(this, params[0].(mp.Array))
         }
 
     }
@@ -1082,24 +1082,4 @@ setup_images :: (this: &Neovim) -> error {
         }
     }
     return w.flush()
-}
-
-set_images :: (this: &Neovim, list: mp.Array) {
-    this.mutex.lock()
-    defer this.mutex.unlock()
-
-    this.images_arena.head = 0
-    this.images.count = 0
-
-    for _, entry := range list {
-        entry := entry.(mp.Array)
-        this.images.push({
-            entry[0].(string).clone(allocator = &this.images_arena)!,
-            s64(to_f32(entry[1])),
-            s64(to_f32(entry[2])),
-            s64(to_f32(entry[3])),
-            s64(to_f32(entry[4])),
-        })
-    }
-    glfw.PostEmptyEvent()
 }

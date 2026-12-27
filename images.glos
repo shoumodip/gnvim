@@ -4,42 +4,56 @@ Image_Rect :: struct {
     path:     string
     row, col: s64
     w, h:     s64
+    modified: time.Time
 }
 
 Image_Texture :: struct {
-    path:    strings.Builder
-    texture: glr.Texture
-    w, h:    f32
-    used:    s64
-    failed:  bool
+    path:     strings.Builder
+    texture:  glr.Texture
+    w, h:     f32
+    used:     s64
+    failed:   bool
+    mtime:    s64
+    modified: time.Time
 }
 
 image_cache: [..]Image_Texture
 image_clock: s64
 
-find_texture :: (path: string) -> &Image_Texture {
+find_texture :: (path: string, modified: time.Time) -> &Image_Texture {
+    image: &Image_Texture
+
     image_clock += 1
     for _, it := range &image_cache {
         if string(it.path[..]) == path {
             it.used = image_clock
+            if it.modified < modified {
+                image = it
+                image.texture.free()
+                break
+            }
             return it
         }
     }
 
     image_cache.push({})
-    it := &image_cache[image_cache.count - 1]
-    it.path.push(...[]u8(path))
-    it.used = image_clock
+    if image == null {
+        image = &image_cache[image_cache.count - 1]
+        image.path.push(...[]u8(path))
+    }
+
+    image.used     = image_clock
+    image.modified = modified
 
     texture, err := glr.load_texture_from_file(path)
     if err != null {
-        it.failed = true
+        image.failed = true
     } else {
-        it.texture = texture
-        it.w       = f32(texture.w)
-        it.h       = f32(texture.h)
+        image.texture = texture
+        image.w       = f32(texture.w)
+        image.h       = f32(texture.h)
     }
-    return it
+    return image
 }
 
 is_image_open :: (tabs: []&Neovim, path: string) -> bool {
@@ -121,7 +135,7 @@ draw_grid_images :: (nvim: &Neovim, i: s64, cell: math.Vector2, height: s32) {
             continue
         }
 
-        it := find_texture(image.path)
+        it := find_texture(image.path, image.modified)
         if it.failed {
             continue
         }
@@ -143,3 +157,26 @@ draw_grid_images :: (nvim: &Neovim, i: s64, cell: math.Vector2, height: s32) {
         glr.flush()
     }
 }
+
+set_images :: (nvim: &Neovim, list: mp.Array) {
+    nvim.mutex.lock()
+    defer nvim.mutex.unlock()
+
+    nvim.images_arena.head = 0
+    nvim.images.count = 0
+
+    for _, entry := range list {
+        entry := entry.(mp.Array)
+        nvim.images.push({
+            entry[0].(string).clone(allocator = &nvim.images_arena)!,
+            s64(to_f32(entry[1])),
+            s64(to_f32(entry[2])),
+            s64(to_f32(entry[3])),
+            s64(to_f32(entry[4])),
+            time.from_seconds(s64(to_f32(entry[5]))) + time.from_nanoseconds(s64(to_f32(entry[6]))),
+        })
+    }
+    glfw.PostEmptyEvent()
+}
+
+time :: #import "time"
