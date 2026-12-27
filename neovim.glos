@@ -56,6 +56,12 @@ Neovim :: struct {
     pum_col:     s64
     pum_grid:    s64
 
+    blink_open:       bool
+    blink_x, blink_y: s64
+    blink_w, blink_h: s64
+    docs_x, docs_y:   s64
+    previews:         [..]math.Vector2
+
     cwd: strings.Builder
 
     showmode:    strings.Builder
@@ -75,7 +81,10 @@ Neovim :: struct {
 }
 
 Pum_Item :: struct {
-    word, kind: string
+    word:       string
+    signature:  string
+    icon:       string
+    icon_color: s64
 }
 
 Span :: struct {
@@ -102,6 +111,10 @@ Grid :: struct {
     shift:          f32
     anim:           f32
     dirty:          bool
+
+    float_x: s64
+    float_y: s64
+    nudge:   f32
 }
 
 Cell :: struct {
@@ -192,6 +205,7 @@ free :: (this: &Neovim) {
     this.pum_items.free()
     this.pum_arena.free()
     this.pum_text.free()
+    this.previews.free()
     this.restart_addr.free()
     mem.free(this)
 }
@@ -567,9 +581,11 @@ handle_message :: (this: &Neovim, allocator := default_allocator) -> error {
                             grid.y = max(0, min(y, this.grids[0].h - grid.h))
                         }
 
-                        grid.z              = if it.count > 7 then s64(it[7].(u64)) else 50
-                        grid.visible        = true
-                        grid.no_mouse       = !it[6].(bool)
+                        grid.z        = if it.count > 7 then s64(it[7].(u64)) else 50
+                        grid.visible  = true
+                        grid.no_mouse = !it[6].(bool)
+                        grid.float_x  = grid.x
+                        grid.float_y  = grid.y
                         this.layout_changed = true
 
                     case "win_viewport"
@@ -738,8 +754,10 @@ handle_message :: (this: &Neovim, allocator := default_allocator) -> error {
                         this.pum_items.count = items.count
                         for i, item := range items {
                             item := item.(mp.Array)
-                            this.pum_items[i].word = item[0].(string).clone(allocator = &this.pum_arena)!
-                            this.pum_items[i].kind = item[1].(string).clone(allocator = &this.pum_arena)!
+                            this.pum_items[i].word       = item[0].(string).clone(allocator = &this.pum_arena)!
+                            this.pum_items[i].signature  = item[2].(string).clone(allocator = &this.pum_arena)!
+                            this.pum_items[i].icon       = ""
+                            this.pum_items[i].icon_color = -1
                         }
 
                         this.selected    = s64(to_f32(it[1]))
@@ -794,8 +812,29 @@ handle_message :: (this: &Neovim, allocator := default_allocator) -> error {
         case "gnvim_images"
             params := root[2].(mp.Array)
             set_images(this, params[0].(mp.Array))
-        }
 
+        case "gnvim_blink"
+            params := root[2].(mp.Array)
+            this.set_blink(params[0])
+
+        case "gnvim_floats"
+            this.mutex.lock()
+            defer this.mutex.unlock()
+
+            this.previews.count = 0
+            params := root[2].(mp.Array)
+            if params[0] == mp.Array {
+                for _, pos := range params[0].(mp.Array) {
+                    pos := pos.(mp.Array)
+                    this.previews.push({to_f32(pos[1]), to_f32(pos[0])})
+                }
+            }
+
+            for _, grid := range &this.grids {
+                grid.ready = false
+            }
+            glfw.PostEmptyEvent()
+        }
     }
 
     return null
@@ -826,7 +865,7 @@ is_above :: (this: &Neovim, a: s64, b: s64) -> bool {
 is_covered :: (this: &Neovim, i: s64, x: s64, y: s64) -> bool {
     for _, j := range this.order {
         it := &this.grids[j]
-        if !this.is_above(j, i) {
+        if !this.is_above(j, i) || this.is_blink_grid(it) {
             continue
         }
 
@@ -1060,7 +1099,7 @@ add_decorations :: (this: &Neovim, size: f32, list: &[..]Decoration, id: s64, x:
     }
 }
 
-setup_images :: (this: &Neovim) -> error {
+run_lua_code :: (this: &Neovim, code: string) -> error {
     w := this.process.stdin
     mp.encode_array(w, 3)?
     {
@@ -1069,9 +1108,85 @@ setup_images :: (this: &Neovim) -> error {
 
         mp.encode_array(w, 2)?
         {
-            mp.encode_string(w, string(#embed "assets/images.lua"))?
+            mp.encode_string(w, code)?
             mp.encode_array(w, 0)?
         }
     }
     return w.flush()
+}
+
+set_blink :: (this: &Neovim, value: mp.Node) {
+    this.mutex.lock()
+    defer this.mutex.unlock()
+
+    was_open := this.blink_open
+    this.blink_open = false
+
+    if value == mp.Array {
+        if value.count == 8 {
+            this.blink_open = true
+
+            this.pum_arena.head = 0
+            this.pum_items.count = 0
+            for _, item := range value[0].(mp.Array) {
+                item := item.(mp.Array)
+                this.pum_items.push({
+                    word       = item[0].(string).clone(allocator = &this.pum_arena)!,
+                    signature  = item[1].(string).clone(allocator = &this.pum_arena)!,
+                    icon       = item[2].(string).clone(allocator = &this.pum_arena)!,
+                    icon_color = s64(to_f32(item[3])),
+                })
+            }
+
+            if !was_open then this.pum_first = 0
+            this.selected    = s64(to_f32(value[1]))
+            this.pum_row     = s64(to_f32(value[2]))
+            this.pum_col     = s64(to_f32(value[3]))
+            this.blink_x     = this.pum_col
+            this.blink_y     = s64(to_f32(value[4]))
+            this.pum_grid    = if value[5].(bool) then -1 else 0
+            this.pum_visible = true
+
+            docs       := value[6].(mp.Array)
+            this.docs_y = s64(to_f32(docs[0]))
+            this.docs_x = s64(to_f32(docs[1]))
+
+            size        := value[7].(mp.Array)
+            this.blink_w = s64(to_f32(size[0]))
+            this.blink_h = s64(to_f32(size[1]))
+        }
+    }
+
+    if was_open && !this.blink_open then this.pum_visible = false
+
+    this.layout_changed = true
+    for _, grid := range &this.grids {
+        grid.ready = false
+    }
+    glfw.PostEmptyEvent()
+}
+
+is_blink_grid :: inline (this: &Neovim, grid: &Grid) -> bool {
+    return (
+        this.blink_open && grid.z > 0 && !this.is_docs_grid(grid) &&
+        grid.float_x >= this.blink_x && grid.float_x < this.blink_x + this.blink_w &&
+        grid.float_y >= this.blink_y && grid.float_y < this.blink_y + this.blink_h
+    )
+}
+
+is_docs_grid :: (this: &Neovim, grid: &Grid) -> bool {
+    if grid.z <= 0 {
+        return false
+    }
+
+    if this.blink_open && grid.float_x == this.docs_x && grid.float_y == this.docs_y {
+        return true
+    }
+
+    for _, it := range this.previews {
+        if grid.float_x == s64(it.x) && grid.float_y == s64(it.y) {
+            return true
+        }
+    }
+    return false
 }
