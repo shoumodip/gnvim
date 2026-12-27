@@ -67,6 +67,9 @@ Neovim :: struct {
     placed:       bool
 
     notifications: Notifications
+
+    images:       [..]Image_Rect
+    images_arena: arena.Arena
 }
 
 Pum_Item :: struct {
@@ -304,7 +307,8 @@ handle_message :: (this: &Neovim, allocator := default_allocator) -> error {
         }
 
     case 2
-        if cmd := root[1].(string); cmd == "redraw" {
+        if root[1].(string) == {
+        case "redraw"
             this.mutex.lock()
             defer this.mutex.unlock()
 
@@ -749,10 +753,16 @@ handle_message :: (this: &Neovim, allocator := default_allocator) -> error {
                     }
                 }
             }
-        } else if cmd == "gnvim_notify" {
+
+        case "gnvim_notify"
             params := root[2].(mp.Array)
             this.notifications.push(params[0].(string), s64(to_f32(params[1])))
+
+        case "gnvim_images"
+            params := root[2].(mp.Array)
+            this.set_images(params[0].(mp.Array))
         }
+
     }
 
     return null
@@ -1015,4 +1025,49 @@ add_decorations :: (this: &Neovim, size: f32, list: &[..]Decoration, id: s64, x:
     if hl.strikethrough {
         list.push({px, py + (cell.y * 0.55).floor(), cell.x, t, rgba_to_vector4(fg)})
     }
+}
+
+setup_images :: (this: &Neovim) -> error {
+    w := this.process.stdin
+    mp.encode_array(w, 3)?
+    {
+        mp.encode_s64(w, 2)?
+        mp.encode_string(w, "nvim_exec_lua")?
+
+        mp.encode_array(w, 2)?
+        {
+            mp.encode_string(w, string(#embed "assets/images.lua"))?
+            mp.encode_array(w, 0)?
+        }
+    }
+    return w.flush()
+}
+
+set_images :: (this: &Neovim, list: mp.Array) {
+    this.mutex.lock()
+    defer this.mutex.unlock()
+
+    this.images_arena.head = 0
+    this.images.count = 0
+
+    for _, entry := range list {
+        entry := entry.(mp.Array)
+        this.images.push({
+            entry[0].(string).clone(allocator = &this.images_arena)!,
+            s64(to_f32(entry[1])),
+            s64(to_f32(entry[2])),
+            s64(to_f32(entry[3])),
+            s64(to_f32(entry[4])),
+        })
+    }
+    glfw.PostEmptyEvent()
+}
+
+in_image :: (this: &Neovim, x: s64, y: s64) -> bool {
+    for _, it := range this.images {
+        if x >= it.col && x < it.col + it.w && y >= it.row && y < it.row + it.h {
+            return true
+        }
+    }
+    return false
 }

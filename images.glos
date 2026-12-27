@@ -1,0 +1,106 @@
+IMAGE_CACHE_MAX :: 16
+
+Image_Rect :: struct {
+    path:     string
+    row, col: s64
+    w, h:     s64
+}
+
+Image_Texture :: struct {
+    path:    strings.Builder
+    texture: glr.Texture
+    w, h:    f32
+    used:    s64
+    failed:  bool
+}
+
+image_cache: [..]Image_Texture
+image_clock: s64
+
+find_texture :: (path: string) -> &Image_Texture {
+    image_clock += 1
+    for _, it := range &image_cache {
+        if string(it.path[..]) == path {
+            it.used = image_clock
+            return it
+        }
+    }
+
+    image_cache.push({})
+    it := &image_cache[image_cache.count - 1]
+    it.path.push(...[]u8(path))
+    it.used = image_clock
+
+    texture, err := glr.load_texture_from_file(path)
+    if err != null {
+        it.failed = true
+    } else {
+        it.texture = texture
+        it.w       = f32(texture.w)
+        it.h       = f32(texture.h)
+    }
+    return it
+}
+
+is_image_open :: (tabs: []&Neovim, path: string) -> bool {
+    for _, tab := range tabs {
+        tab.mutex.lock()
+        defer tab.mutex.unlock()
+
+        for _, image := range tab.images {
+            if image.path == path {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+trim_image_cache :: (tabs: []&Neovim) {
+    for image_cache.count > IMAGE_CACHE_MAX {
+        oldest := -1
+        for i := range image_cache.count {
+            if is_image_open(tabs, string(image_cache[i].path[..])) {
+                continue
+            }
+
+            if oldest == -1 || image_cache[i].used < image_cache[oldest].used {
+                oldest = i
+            }
+        }
+
+        if oldest == -1 {
+            return
+        }
+
+        it := &image_cache[oldest]
+        if !it.failed {
+            it.texture.free()
+        }
+        it.path.free()
+
+        image_cache[oldest] = image_cache[image_cache.count - 1]
+        image_cache.count -= 1
+    }
+}
+
+draw_images :: (nvim: &Neovim, cell: math.Vector2) {
+    for _, image := range nvim.images {
+        it := find_texture(image.path)
+        if it.failed {
+            continue
+        }
+
+        box_w := f32(image.w) * cell.x
+        box_h := f32(image.h) * cell.y
+        scale := min(f32(1), min(box_w / it.w, box_h / it.h))
+        w     := (it.w * scale).floor()
+        h     := (it.h * scale).floor()
+        x     := (f32(image.col) * cell.x + (box_w - w) / 2).floor()
+        y     := (f32(image.row) * cell.y + (box_h - h) / 2).floor()
+
+        glr.use_texture_shader(it.texture)
+        glr.draw_quad({x, y, 0}, {x + w, y, 0}, {x + w, y + h, 0}, {x, y + h, 0}, {1, 1, 1, 1})
+        glr.flush()
+    }
+}
