@@ -158,7 +158,12 @@ new_nvim :: inline (args: ...string, smooth_scrolling := true, remote := "") -> 
     nvim: Neovim
     nvim.process          = cmd.start(capture_stdin = .BINARY, capture_stdout = .BINARY)?
     nvim.smooth_scrolling = smooth_scrolling
-    nvim.arena.capacity   = 16 * 1024 * 1024
+
+    // We don't need the full 256MB capacity for this
+    nvim.arena.capacity        = 16 * 1024 * 1024
+    nvim.urls.capacity         = 16 * 1024 * 1024
+    nvim.pum_arena.capacity    = 16 * 1024 * 1024
+    nvim.images_arena.capacity = 16 * 1024 * 1024
     return nvim, null
 }
 

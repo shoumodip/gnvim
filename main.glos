@@ -666,35 +666,46 @@ main :: () {
                     }
                     text_y := y
 
-                    cursor_style: Cursor_Style
-                    if nvim.mode < nvim.modes.count {
-                        cursor_style = nvim.modes[nvim.mode]
-                    }
+                    if !bool(glfw.GetWindowAttrib(window, glfw.FOCUSED)) {
+                        t     := max(f32(1), (font_size / 16).floor())
+                        color := rgba_to_vector4(fg)
 
-                    if cursor_style.vertical {
-                        w *= cursor_style.percentage
-                    } else if cursor_style.horizontal {
-                        h *= cursor_style.percentage
-                        y += extents.y - h
-                    }
-
-                    glr.use_color_shader()
-                    draw_rect(x, y, w, h, rgba_to_vector4(fg))
-
-                    if !cursor_style.vertical && !cursor_style.horizontal {
-                        for i := range first..last {
-                            c := &grid.cells[grid.cy * grid.w + i]
-                            sb.push(...c.bytes[..c.count])
+                        glr.use_color_shader()
+                        draw_rect(x, y, w, t, color)
+                        draw_rect(x, y + h - t, w, t, color)
+                        draw_rect(x, y + t, t, h - 2 * t, color)
+                        draw_rect(x + w - t, y + t, t, h - 2 * t, color)
+                    } else {
+                        cursor_style: Cursor_Style
+                        if nvim.mode < nvim.modes.count {
+                            cursor_style = nvim.modes[nvim.mode]
                         }
-                        nvim.cursor_text.clear()
-                        flush_run(&nvim.cursor_text, fonts[font_style], font_size, &sb, rgba_to_vector4(bg), 0, last - first, extents.x)
 
-                        glr.flush()
-                        gl.Enable(gl.SCISSOR_TEST)
-                        gl.Scissor(s32(x), s32(f32(view_h) - y - h), s32(w), s32(h))
-                        nvim.cursor_text.draw({run_x, text_y})
-                        glr.flush()
-                        gl.Disable(gl.SCISSOR_TEST)
+                        if cursor_style.vertical {
+                            w *= cursor_style.percentage
+                        } else if cursor_style.horizontal {
+                            h *= cursor_style.percentage
+                            y += extents.y - h
+                        }
+
+                        glr.use_color_shader()
+                        draw_rect(x, y, w, h, rgba_to_vector4(fg))
+
+                        if !cursor_style.vertical && !cursor_style.horizontal {
+                            for i := range first..last {
+                                c := &grid.cells[grid.cy * grid.w + i]
+                                sb.push(...c.bytes[..c.count])
+                            }
+                            nvim.cursor_text.clear()
+                            flush_run(&nvim.cursor_text, fonts[font_style], font_size, &sb, rgba_to_vector4(bg), 0, last - first, extents.x)
+
+                            glr.flush()
+                            gl.Enable(gl.SCISSOR_TEST)
+                            gl.Scissor(s32(x), s32(f32(view_h) - y - h), s32(w), s32(h))
+                            nvim.cursor_text.draw({run_x, text_y})
+                            glr.flush()
+                            gl.Disable(gl.SCISSOR_TEST)
+                        }
                     }
                 }
             }
