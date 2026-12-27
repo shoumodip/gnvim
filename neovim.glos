@@ -115,6 +115,7 @@ Highlight :: struct {
     italic:        bool
     reverse:       bool
     underline:     bool
+    undercurl:     bool
     strikethrough: bool
     fg:            s64
     bg:            s64
@@ -379,8 +380,11 @@ handle_message :: (this: &Neovim, allocator := default_allocator) -> error {
                             case "reverse"
                                 hl.reverse = it.value.(bool)
 
-                            case "underline", "undercurl", "underdouble", "underdotted", "underdashed"
+                            case "underline", "underdouble", "underdotted", "underdashed"
                                 hl.underline = it.value.(bool)
+
+                            case "undercurl"
+                                hl.undercurl = it.value.(bool)
 
                             case "strikethrough"
                                 hl.strikethrough = it.value.(bool)
@@ -1037,6 +1041,7 @@ send_mouse :: (this: &Neovim, button: string, action: string, mods: string, grid
 Decoration :: struct {
     x, y, w, h: f32
     color:      math.Vector4
+    curly:      bool
 }
 
 add_decorations :: (this: &Neovim, size: f32, list: &[..]Decoration, id: s64, x: s64, y: s64, cell: math.Vector2) {
@@ -1050,13 +1055,16 @@ add_decorations :: (this: &Neovim, size: f32, list: &[..]Decoration, id: s64, x:
     py       := f32(y) * cell.y
     t        := max(size / 16, 1)
 
-    if hl.underline {
-        color := if hl.sp != -1 then hl.sp else fg
-        list.push({px, py + cell.y - t - 1, cell.x, t, rgba_to_vector4(color)})
+    line_color := rgba_to_vector4(if hl.sp != -1 then hl.sp else fg)
+    if hl.undercurl {
+        amplitude := max(f32(1.5), cell.y * 0.07)
+        list.push({px, py + cell.y - 2 * amplitude - 1, cell.x, 2 * amplitude, line_color, true})
+    } else if hl.underline {
+        list.push({px, py + cell.y - t - 1, cell.x, t, line_color, false})
     }
 
     if hl.strikethrough {
-        list.push({px, py + (cell.y * 0.55).floor(), cell.x, t, rgba_to_vector4(fg)})
+        list.push({px, py + (cell.y * 0.55).floor(), cell.x, t, rgba_to_vector4(fg), false})
     }
 }
 
