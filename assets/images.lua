@@ -6,7 +6,7 @@ local function claim(buf, path)
     vim.b[buf].gnvim_image = vim.fn.fnamemodify(path, ":p")
     vim.bo[buf].modifiable = true
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, {})
-    vim.bo[buf].buftype = "nofile"
+    vim.bo[buf].buftype = "nowrite"
     vim.bo[buf].swapfile = false
     vim.bo[buf].modified = false
     vim.bo[buf].modifiable = false

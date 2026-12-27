@@ -70,6 +70,8 @@ Neovim :: struct {
 
     images:       [..]Image_Rect
     images_arena: arena.Arena
+
+    restart_addr: strings.Builder
 }
 
 Pum_Item :: struct {
@@ -127,15 +129,36 @@ Cursor_Style :: struct {
     percentage: f32
 }
 
-new_nvim :: inline (args: ...string, smooth_scrolling := true) -> Neovim, error {
+new_nvim :: inline (args: ...string, smooth_scrolling := true, remote := "") -> Neovim, error {
     cmd: os.Cmd
     defer cmd.free()
-    cmd.push("nvim", "--embed")
-    cmd.push(...args)
+
+    script: strings.Builder
+    defer script.free()
+
+    address: strings.Builder
+    defer address.free()
+
+    if remote != "" {
+        wprint(&script, "lua \{string(#embed "assets/restart.lua")}")
+
+        wprint(&address, "let g:gnvim_addr = '")
+        for i := range remote.count {
+            if remote[i] == '\'' then address.push('\'')
+            address.push(remote[i])
+        }
+        wprint(&address, "'")
+
+        cmd.push("nvim", "--clean", "--headless", "--cmd", string(address[..]), "--cmd", string(script[..]))
+    } else {
+        cmd.push("nvim", "--embed")
+        cmd.push(...args)
+    }
 
     nvim: Neovim
     nvim.process          = cmd.start(capture_stdin = .BINARY, capture_stdout = .BINARY)?
     nvim.smooth_scrolling = smooth_scrolling
+    nvim.arena.capacity   = 16 * 1024 * 1024
     return nvim, null
 }
 
@@ -164,6 +187,7 @@ free :: (this: &Neovim) {
     this.pum_items.free()
     this.pum_arena.free()
     this.pum_text.free()
+    this.restart_addr.free()
     mem.free(this)
 }
 
@@ -750,6 +774,10 @@ handle_message :: (this: &Neovim, allocator := default_allocator) -> error {
                             this.grids[id].free()
                             this.layout_changed = true
                         }
+
+                    case "restart"
+                        this.restart_addr.count = 0
+                        this.restart_addr.push(...[]u8(it[0].(string)))
                     }
                 }
             }

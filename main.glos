@@ -74,9 +74,10 @@ main :: () {
         dt  := f32(min(now - last, 1.0 / 30))
         last = now
 
-        animating := false
-        wait      := f64(0)
-        died      := false
+        animating      := false
+        wait           := f64(0)
+        died           := false
+        restart_failed := false
 
         i := 0
         for i < tabs.count {
@@ -87,6 +88,39 @@ main :: () {
             }
 
             tab.thread.join()!
+
+            if tab.restart_addr.count != 0 {
+                if err := open_tab(&tabs, tab.cols, tab.rows, remote = string(tab.restart_addr[..])); err != null {
+                    restart_failed = true
+                } else {
+                    fresh := tabs[tabs.count - 1]
+                    tabs.count -= 1
+                    tabs[i] = fresh
+
+                    fresh.tab_x  = tab.tab_x
+                    fresh.tab_w  = tab.tab_w
+                    fresh.placed = tab.placed
+
+                    {
+                        fresh.mutex.lock()
+                        defer fresh.mutex.unlock()
+                        fresh.cwd.push(...tab.cwd[..])
+                    }
+
+                    if tab == pending {
+                        pending = fresh
+                    }
+
+                    tab.free()
+                    if i == active {
+                        reset_view(fresh, &mouse)
+                    }
+
+                    i += 1
+                    continue
+                }
+            }
+
             if tab == pending {
                 pending = null
             }
@@ -117,6 +151,10 @@ main :: () {
 
         if died {
             tabs[active].notifications.push("Could not open tab: Neovim exited during startup", 4)
+        }
+
+        if restart_failed && tabs.count != 0 {
+            tabs[active].notifications.push("Could not reconnect after ':restart'", 4)
         }
 
         for i, tab := range tabs {
@@ -1248,8 +1286,8 @@ special_key_name :: (key: s32) -> string {
     return ""
 }
 
-open_tab :: (tabs: &[..]&Neovim, cols: s64, rows: s64, args: ...string, cwd := "") -> error {
-    tab := mem.clone(new_nvim(...args, smooth_scrolling = SMOOTH_SCROLLING)?)?
+open_tab :: (tabs: &[..]&Neovim, cols: s64, rows: s64, args: ...string, cwd := "", remote := "") -> error {
+    tab := mem.clone(new_nvim(...args, smooth_scrolling = SMOOTH_SCROLLING, remote = remote)?)?
     tab.cols = cols
     tab.rows = rows
 
@@ -1263,13 +1301,14 @@ open_tab :: (tabs: &[..]&Neovim, cols: s64, rows: s64, args: ...string, cwd := "
     tab.send_command("set cmdheight=1 title titlestring=%f")?
     tab.send_command("autocmd VimEnter * set cmdheight=1")?
     tab.send_command("autocmd VimEnter * lua vim.notify = function(m, l) vim.rpcnotify(0, 'gnvim_notify', tostring(m), l or 2) end")?
+    if remote != "" {
+        tab.send_command("lua vim.notify = function(m, l) vim.rpcnotify(0, 'gnvim_notify', tostring(m), l or 2) end")?
+    }
 
     tab.thread = os.new_thread((arg: rawptr) {
         nvim := &Neovim(arg)
-        arena: arena.Arena
-        defer arena.free()
         for !nvim.process.stdout.eof() {
-            if err := nvim.handle_message(&arena); err != null && !nvim.process.stdout.eof() {
+            if err := nvim.handle_message(&nvim.arena); err != null && !nvim.process.stdout.eof() {
                 err!
             }
         }
