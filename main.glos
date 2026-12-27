@@ -597,10 +597,10 @@ main :: () {
                     draw_layer(grid, &grid.old_text, grid.old_bg, grid.old_deco, a - grid.shift, from, min(to, limit), extents, width, view_h)
                     animating = true
                 }
+                draw_grid_images(nvim, i, extents, view_h)
             }
 
             gl.Disable(gl.SCISSOR_TEST)
-            draw_images(nvim, extents)
             if nvim.cursor_grid < nvim.grids.count {
                 grid := &nvim.grids[nvim.cursor_grid]
                 if (
@@ -608,7 +608,7 @@ main :: () {
                     grid.visible &&
                     grid.cx < grid.w &&
                     grid.cy < grid.h &&
-                    !nvim.in_image(grid.x + grid.cx, grid.y + grid.cy)
+                    !has_image(nvim)
                 ) {
                     cell               := &grid.cells[grid.cy * grid.w + grid.cx]
                     font_style, fg, bg := nvim.cell_style(cell.hl)

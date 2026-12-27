@@ -84,21 +84,60 @@ trim_image_cache :: (tabs: []&Neovim) {
     }
 }
 
-draw_images :: (nvim: &Neovim, cell: math.Vector2) {
+image_grid :: (nvim: &Neovim, image: Image_Rect) -> s64 {
+    best  := -1
+    slack := 0
+
+    for i, grid := range &nvim.grids {
+        if i == 0 || !grid.visible {
+            continue
+        }
+
+        if image.col >= grid.x && image.col + image.w <= grid.x + grid.w &&
+           image.row >= grid.y && image.row + image.h <= grid.y + grid.h {
+            extra := (grid.w - image.w) + (grid.h - image.h)
+            if best == -1 || extra < slack {
+                best  = i
+                slack = extra
+            }
+        }
+    }
+
+    return best
+}
+
+has_image :: (nvim: &Neovim) -> bool {
     for _, image := range nvim.images {
+        if image_grid(nvim, image) == nvim.cursor_grid {
+            return true
+        }
+    }
+    return false
+}
+
+draw_grid_images :: (nvim: &Neovim, i: s64, cell: math.Vector2, height: s32) {
+    for _, image := range nvim.images {
+        if image_grid(nvim, image) != i {
+            continue
+        }
+
         it := find_texture(image.path)
         if it.failed {
             continue
         }
 
+        box_x := f32(image.col) * cell.x
+        box_y := f32(image.row) * cell.y
         box_w := f32(image.w) * cell.x
         box_h := f32(image.h) * cell.y
+
         scale := min(f32(1), min(box_w / it.w, box_h / it.h))
         w     := (it.w * scale).floor()
         h     := (it.h * scale).floor()
-        x     := (f32(image.col) * cell.x + (box_w - w) / 2).floor()
-        y     := (f32(image.row) * cell.y + (box_h - h) / 2).floor()
+        x     := (box_x + (box_w - w) / 2).floor()
+        y     := (box_y + (box_h - h) / 2).floor()
 
+        gl.Scissor(s32(box_x), s32(f32(height) - box_y - box_h), s32(box_w), s32(box_h))
         glr.use_texture_shader(it.texture)
         glr.draw_quad({x, y, 0}, {x + w, y, 0}, {x + w, y + h, 0}, {x, y + h, 0}, {1, 1, 1, 1})
         glr.flush()

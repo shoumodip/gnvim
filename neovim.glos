@@ -1103,12 +1103,3 @@ set_images :: (this: &Neovim, list: mp.Array) {
     }
     glfw.PostEmptyEvent()
 }
-
-in_image :: (this: &Neovim, x: s64, y: s64) -> bool {
-    for _, it := range this.images {
-        if x >= it.col && x < it.col + it.w && y >= it.row && y < it.row + it.h {
-            return true
-        }
-    }
-    return false
-}
