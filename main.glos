@@ -964,7 +964,7 @@ draw_layer :: (grid: &Grid, text: &glr.Text, bg: []math.Vector4, deco: []Decorat
     glr.use_color_shader()
     for y := range grid.h {
         for x := range grid.w {
-            draw_rect(f32(grid.x + x) * cell.x, (f32(grid.y + y) + offset) * cell.y, cell.x, cell.y, bg[y * grid.w + x])
+            draw_rect(f32(grid.x + x) * cell.x, (gy + f32(y) + offset) * cell.y, cell.x, cell.y, bg[y * grid.w + x])
         }
     }
     text.draw({f32(grid.x) * cell.x, (gy + offset) * cell.y})
@@ -1402,8 +1402,7 @@ open_tab :: (tabs: &[..]&Neovim, cols: s64, rows: s64, args: ...string, cwd := "
     tab.send_ui_attach(cols, rows)?
     tab.run_lua_code(string(#embed "assets/blink.lua"))!
     tab.run_lua_code(string(#embed "assets/images.lua"))!
-    tab.send_command("set cmdheight=1 title titlestring=%f")?
-    tab.send_command("autocmd VimEnter * set cmdheight=1")?
+    tab.send_command("set title titlestring=%f")?
     tab.send_command("autocmd VimEnter * lua vim.notify = function(m, l) vim.rpcnotify(0, 'gnvim_notify', tostring(m), l or 2) end")?
     if remote != "" {
         tab.send_command("lua vim.notify = function(m, l) vim.rpcnotify(0, 'gnvim_notify', tostring(m), l or 2) end")?
