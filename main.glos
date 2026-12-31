@@ -67,6 +67,8 @@ main :: () {
     notify_text: glr.Text
     defer notify_text.free()
 
+    shift_pressed := false
+
     mouse: Mouse
     last := glfw.GetTime()
     for {
@@ -237,6 +239,12 @@ main :: () {
                         }
                         glfw.PostEmptyEvent()
                     }
+
+                    shift_pressed = it.key == glfw.KEY_LEFT_SHIFT || it.key == glfw.KEY_RIGHT_SHIFT
+                } else {
+                    if it.key == glfw.KEY_LEFT_SHIFT || it.key == glfw.KEY_RIGHT_SHIFT {
+                        shift_pressed = false
+                    }
                 }
 
             case glfw.Event_Char
@@ -314,7 +322,7 @@ main :: () {
                         }
 
                         url := ""
-                        if press && button == "left" && bool(it.mods & glfw.MOD_CONTROL) {
+                        if press && button == "left" && bool(it.mods & glfw.MOD_SHIFT) {
                             url = nvim.url_at(&mouse, extents)
                         }
 
@@ -468,9 +476,10 @@ main :: () {
             nvim.mutex.lock()
             defer nvim.mutex.unlock()
 
-            if on_link := nvim.url_at(&mouse, extents) != ""; on_link != mouse.on_link {
-                mouse.on_link = on_link
-                glfw.SetCursor(window, if on_link then hand else null)
+            if on_link := nvim.url_at(&mouse, extents) != ""; on_link != mouse.on_link || shift_pressed != mouse.shift_pressed {
+                mouse.on_link       = on_link
+                mouse.shift_pressed = shift_pressed
+                glfw.SetCursor(window, if on_link && shift_pressed then hand else null)
             }
 
             place_blink_docs(nvim, extents, view_h)

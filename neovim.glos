@@ -1005,6 +1005,7 @@ Mouse :: struct {
     scroll_y: f32
 
     on_link:         bool
+    shift_pressed:   bool
     swallow_release: bool
 }
 
