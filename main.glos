@@ -319,6 +319,14 @@ main :: () {
                         }
 
                         if url != "" {
+                            {
+                                begin := sb.count
+                                defer sb.count = begin
+
+                                wprint(&sb, "Opening: \{url}")
+                                nvim.notifications.push(string(sb[begin..]), 1)
+                            }
+
                             nvim.open_url(url)
                             mouse.swallow_release = true
                         } else if !press && button == "left" && mouse.swallow_release {
@@ -1327,7 +1335,7 @@ flush_run :: (text: &glr.Text, font: &glr.Font, size: f32, sb: &strings.Builder,
     text.cursor.x = x
     start := text.glyphs.count
     text.push(font, size, string(sb[..]), color)
-    sb.clear()
+    sb.count = 0
 
     width := text.cursor.x - x
     if width > max_w {
