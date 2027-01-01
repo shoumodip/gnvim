@@ -64,9 +64,6 @@ Neovim :: struct {
 
     cwd: strings.Builder
 
-    showmode:    strings.Builder
-    showmode_id: s64
-
     order: [..]s64
 
     tab_x, tab_w: f32
@@ -199,7 +196,6 @@ free :: (this: &Neovim) {
     this.urls.free()
     this.title.free()
     this.cwd.free()
-    this.showmode.free()
     this.order.free()
     this.cursor_text.free()
     this.pum_items.free()
@@ -713,14 +709,6 @@ handle_message :: (this: &Neovim, allocator := default_allocator) -> error {
 
                                 this.confirming = kind == "confirm" || kind == "confirm_sub"
                             }
-                        }
-
-                    case "msg_showmode"
-                        this.showmode.count = 0
-                        for _, chunk := range it[0].(mp.Array) {
-                            chunk := chunk.(mp.Array)
-                            this.showmode_id = s64(chunk[0].(u64))
-                            this.showmode.push(...[]u8(chunk[1].(string)))
                         }
 
                     case "msg_clear"
